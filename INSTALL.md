@@ -102,6 +102,7 @@ other installations, and records release provenance after successful setup.
 ```bash
 ./scripts/run.sh start -d
 ./scripts/run.sh stop
+./scripts/run.sh restart        # stop, then start in the background; --build rebuilds first (Docker)
 ./scripts/run.sh status
 ./scripts/run.sh logs
 ./scripts/run.sh pull           # Docker pull; Apptainer artifacts are installer-managed
@@ -109,6 +110,10 @@ other installations, and records release provenance after successful setup.
 ./scripts/run.sh prepare-tools
 ./scripts/run.sh doctor
 ```
+
+`stop` and `restart` refuse while workflows are running, because stopping ends
+them; add `--force` to stop them anyway. Runs ended this way are recorded as
+canceled.
 
 Startup validates the host, updates the managed bridge, prepares the application
 artifact and policy-managed tools, verifies bridge protocol/backend compatibility, and

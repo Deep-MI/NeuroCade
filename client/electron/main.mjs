@@ -343,7 +343,8 @@ async function stopBackendIfOwned() {
   appendLog('Stopping local NeuroCade backend.');
   try {
     await new Promise((resolve) => {
-      const stopper = spawn('bash', [runtimeLauncher, 'stop'], {
+      // Closing the window has always ended its NeuroCade, running workflows included.
+      const stopper = spawn('bash', [runtimeLauncher, 'stop', '--force'], {
         cwd: repoRoot,
         env: process.env,
         stdio: ['ignore', 'pipe', 'pipe'],

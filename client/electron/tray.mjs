@@ -137,7 +137,8 @@ async function stopNeuroCade(view) {
   // The launcher stops the application, the bridge and finally this icon. Run
   // it detached so it survives this process being terminated by that stop.
   const log = openSync(stopLogPath, 'a');
-  const child = spawn('bash', [launcher, 'stop'], {
+  // The menu has already asked about running workflows, so stop them too.
+  const child = spawn('bash', [launcher, 'stop', '--force'], {
     cwd: repoRoot,
     detached: true,
     stdio: ['ignore', log, log],

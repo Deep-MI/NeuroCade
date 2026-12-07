@@ -244,7 +244,7 @@ def test_recorded_start_time_survives_reparenting(tmp_path: Path) -> None:
 def test_foreground_start_shows_the_icon_and_removes_it_on_exit() -> None:
     """Pin the wiring the library tests above cannot reach: the start flow."""
     run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
-    assert '[[ "$DETACH" -eq 1 ]] || start_tray\n    runtime_start_application' in run_sh
+    assert '      start_tray\n    fi\n    runtime_start_application' in run_sh
     for runtime in ("runtime_docker.sh", "runtime_apptainer.sh"):
         library = (REPO_ROOT / "scripts/lib" / runtime).read_text(encoding="utf-8")
         assert "trap 'stop_tray || true; stop_mcp_discovery" in library, runtime
@@ -253,3 +253,19 @@ def test_foreground_start_shows_the_icon_and_removes_it_on_exit() -> None:
 def test_desktop_window_launcher_never_adds_an_icon() -> None:
     main = (REPO_ROOT / "client/electron/main.mjs").read_text(encoding="utf-8")
     assert "[runtimeLauncher, 'start', '--no-tray']" in main
+
+
+
+def test_stopping_with_running_workflows_needs_force_except_after_a_confirmation() -> None:
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    assert "refuse_while_workflows_run stop" in run_sh
+    assert "refuse_while_workflows_run restart" in run_sh
+    # The icon's menu and the desktop window ask first, so they stop with --force.
+    assert "[launcher, 'stop', '--force']" in (REPO_ROOT / "client/electron/tray.mjs").read_text(encoding="utf-8")
+    assert "[runtimeLauncher, 'stop', '--force']" in (REPO_ROOT / "client/electron/main.mjs").read_text(encoding="utf-8")
+
+
+def test_a_failed_foreground_start_removes_the_icon() -> None:
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    trap = run_sh.index("trap 'stop_tray || true' EXIT")
+    assert trap < run_sh.index("      start_tray\n    fi\n    runtime_start_application")

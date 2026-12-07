@@ -69,10 +69,14 @@ source "$ROOT_DIR/scripts/lib/tray.sh"
 
 usage() {
   cat <<'EOF'
-Usage: ./scripts/run.sh [start|stop|status|logs|pull|build|prepare-tools|doctor|repair] [options]
+Usage: ./scripts/run.sh [start|stop|restart|status|logs|pull|build|prepare-tools|doctor|repair] [options]
 
 NEUROCADE_RUNTIME=docker|apptainer is required and selects both the application
 artifact and the host tool runtime. Start options: -d, --detach, --build, --port PORT, --mcp, --mcp-access read|standard, --no-tray.
+
+stop and restart refuse while workflows are running, since stopping ends them;
+add --force to stop them anyway. restart stops NeuroCade and starts it again in
+the background; with --build (Docker) it first rebuilds the application image.
 
 A start in a desktop session shows a NeuroCade status icon in the macOS menu
 bar or Linux top bar while NeuroCade runs (NEUROCADE_TRAY=auto|true|false,
@@ -235,6 +239,18 @@ bridge_active_runs() {
     "http://127.0.0.1:$BRIDGE_PORT" "$BRIDGE_TOKEN_FILE" "$launch_header" 2>/dev/null
 }
 
+# Stopping ends running workflows, so stop and restart refuse unless --force.
+# When the bridge cannot be asked, stopping still proceeds: stop must work for
+# a launch that is already broken.
+refuse_while_workflows_run() {
+  local action="$1" active_runs
+  [[ "$FORCE" -eq 1 ]] && return 0
+  pid_matches "$BRIDGE_PID_FILE" "neurocade-runtime-bridge" || return 0
+  active_runs="$(bridge_active_runs || true)"
+  [[ "$active_runs" =~ ^[0-9]+$ ]] && (( active_runs > 0 )) || return 0
+  fail "$active_runs workflow(s) are still running and would be stopped. Wait for them to finish, or run ./scripts/run.sh $action --force."
+}
+
 begin_launch_session() {
   local active_runs=""
   load_launch_id
@@ -362,18 +378,21 @@ acquire_launcher_lock() {
 }
 
 COMMAND="${1:-start}"
-case "$COMMAND" in start|stop|status|logs|pull|build|prepare-tools|doctor|repair) shift || true ;; -h|--help) usage; exit 0 ;; *) COMMAND=start ;; esac
+case "$COMMAND" in start|stop|restart|status|logs|pull|build|prepare-tools|doctor|repair) shift || true ;; -h|--help) usage; exit 0 ;; *) COMMAND=start ;; esac
 DETACH=0
 BUILD=0
+FORCE=0
+FORWARDED_START_OPTIONS=()
 while [[ $# -gt 0 ]]; do
   case "$1" in
     -d|--detach) DETACH=1; shift ;;
     --build) BUILD=1; shift ;;
+    --force) FORCE=1; shift ;;
     --mcp) MCP_ENABLED=true; MCP_EXPLICIT=1; shift ;;
     --mcp-access) [[ $# -ge 2 ]] || fail "--mcp-access requires read or standard"; MCP_ACCESS="$2"; MCP_EXPLICIT=1; shift 2 ;;
-    --port) [[ $# -ge 2 ]] || fail "--port requires a value"; HTTP_PORT="$2"; shift 2 ;;
-    --port=*) HTTP_PORT="${1#*=}"; shift ;;
-    --no-tray) TRAY_MODE=false; shift ;;
+    --port) [[ $# -ge 2 ]] || fail "--port requires a value"; HTTP_PORT="$2"; FORWARDED_START_OPTIONS+=(--port "$2"); shift 2 ;;
+    --port=*) HTTP_PORT="${1#*=}"; FORWARDED_START_OPTIONS+=("$1"); shift ;;
+    --no-tray) TRAY_MODE=false; FORWARDED_START_OPTIONS+=(--no-tray); shift ;;
     -h|--help) usage; exit 0 ;;
     *) fail "Unknown argument: $1" ;;
   esac
@@ -420,8 +439,19 @@ case "$COMMAND" in
       trap - EXIT INT TERM
     fi
     ;;
+  restart)
+    load_launch_id
+    refuse_while_workflows_run restart
+    if [[ "$BUILD" -eq 1 ]]; then
+      [[ "$RUNTIME" == docker ]] || fail "--build is only valid with docker"
+      "$ROOT_DIR/scripts/build_image.sh"
+    fi
+    bash "$ROOT_DIR/scripts/run.sh" stop --force
+    exec bash "$ROOT_DIR/scripts/run.sh" start -d ${FORWARDED_START_OPTIONS[@]+"${FORWARDED_START_OPTIONS[@]}"}
+    ;;
   stop)
     load_launch_id
+    refuse_while_workflows_run stop
     # The launch session is this installation's claim on its application and
     # its outputs. Surrendering it while the application may still be running
     # leaves a state no later command can repair.
@@ -495,7 +525,12 @@ case "$COMMAND" in
     MCP_DISCOVERY_PID=$!
     # A foreground start shows the icon while it waits on the application; its
     # exit handler removes the icon again. The desktop window passes --no-tray.
-    [[ "$DETACH" -eq 1 ]] || start_tray
+    if [[ "$DETACH" -eq 0 ]]; then
+      # Until the application's own exit handler is installed, remove the
+      # icon if anything in between fails.
+      trap 'stop_tray || true' EXIT
+      start_tray
+    fi
     runtime_start_application
     if [[ "$DETACH" -eq 1 ]]; then
       wait_for_application
