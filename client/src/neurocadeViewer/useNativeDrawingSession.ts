@@ -6,7 +6,10 @@ import { asNiivueInterop, type NiivueColorMap, type NiivueVolumeInterop } from '
 import { getFreesurferColorMap } from '../utils/volumeColormap';
 import {
   DEFAULT_DRAWING_OPTIONS,
+  discardDrawingPrompt,
+  drawableColorMap,
   drawingSourceFromSegmentation,
+  filenameForBlankDrawing,
   filenameForSegmentationDrawing,
   loadDrawingSourceFile,
   makeDrawingFilename,
@@ -76,6 +79,8 @@ export function useNativeDrawingSession({
   const [drawingSession, setDrawingSession] = useState(initialSession);
   const [drawingLabels, setDrawingLabels] = useState<DrawingLabelOption[]>([]);
   const [canUndo, setCanUndo] = useState(false);
+  // Strokes not yet undone or saved; closing would discard them.
+  const [unsavedStrokes, setUnsavedStrokes] = useState(0);
   drawingSessionRef.current = drawingSession;
 
   const replaceSession = useCallback((session: DrawingSession) => {
@@ -93,9 +98,9 @@ export function useNativeDrawingSession({
   }, []);
 
   const applyDrawingPalette = useCallback(async (nv: Niivue, lut: DrawingLut) => {
-    const colorMap = lut === 'freesurfer'
+    const colorMap = drawableColorMap(lut === 'freesurfer'
       ? await getFreesurferColorMap()
-      : BINARY_DRAWING_COLORMAP;
+      : BINARY_DRAWING_COLORMAP);
     const name = lut === 'freesurfer' ? 'NeuroCade FreeSurfer drawing' : 'NeuroCade binary drawing';
     nv.drawColormap = nv.addColormap(name, colorMap);
     setDrawingLabels(labelOptions(colorMap));
@@ -115,6 +120,7 @@ export function useNativeDrawingSession({
   const resetUndoState = useCallback(() => {
     strokeCountRef.current = 0;
     setCanUndo(false);
+    setUnsavedStrokes(0);
   }, []);
 
   const closeDrawing = useCallback(() => {
@@ -135,6 +141,19 @@ export function useNativeDrawingSession({
     }
   }, [closeDrawing, replaceSession]);
 
+  /** Ask before unsaved strokes are lost; true when it is fine to go on. */
+  const confirmDiscardUnsaved = useCallback((): boolean => {
+    const session = drawingSessionRef.current;
+    const strokes = strokeCountRef.current;
+    if (!session.active || strokes === 0) return true;
+    return window.confirm(discardDrawingPrompt(strokes, makeDrawingFilename(session.filename)));
+  }, []);
+
+  /** Close the edit from the panel, asking first when strokes are unsaved. */
+  const requestCloseDrawing = useCallback(() => {
+    if (confirmDiscardUnsaved()) closeNativeDrawing(true);
+  }, [closeNativeDrawing, confirmDiscardUnsaved]);
+
   const registerDrawingPane = useCallback((nv: Niivue) => {
     if (registeredInstanceRef.current === nv) return;
     registeredInstanceRef.current = nv;
@@ -148,6 +167,7 @@ export function useNativeDrawingSession({
         return;
       }
       setCanUndo(strokeCountRef.current > 0);
+      setUnsavedStrokes(strokeCountRef.current);
       replaceSession({
         ...drawingSessionRef.current,
         dirty: strokeCountRef.current > 0,
@@ -188,6 +208,7 @@ export function useNativeDrawingSession({
   }, [canAddLayers, instanceRef, referenceVolumeForDrawing, setDrawingError]);
 
   const beginBlankDrawing = useCallback(() => {
+    if (!confirmDiscardUnsaved()) return;
     const nv = validateDrawingStart();
     if (!nv) return;
     closeNativeDrawing(false);
@@ -197,7 +218,7 @@ export function useNativeDrawingSession({
       active: true,
       dirty: false,
       error: null,
-      filename: `labels-${Date.now()}.nii`,
+      filename: filenameForBlankDrawing(referenceVolumeForDrawing()?.name),
     };
     replaceSession(session);
     nv.createEmptyDrawing();
@@ -210,6 +231,8 @@ export function useNativeDrawingSession({
     applyDrawingOptions,
     applyDrawingPalette,
     closeNativeDrawing,
+    confirmDiscardUnsaved,
+    referenceVolumeForDrawing,
     replaceSession,
     resetUndoState,
     setDrawingError,
@@ -217,6 +240,7 @@ export function useNativeDrawingSession({
   ]);
 
   const beginDrawingFromSegmentation = useCallback(async (source: SegmentationVolumeLayer) => {
+    if (!confirmDiscardUnsaved()) return;
     const nv = validateDrawingStart();
     if (!nv) return;
     setDrawingError(null);
@@ -250,6 +274,7 @@ export function useNativeDrawingSession({
     applyDrawingOptions,
     applyDrawingPalette,
     closeNativeDrawing,
+    confirmDiscardUnsaved,
     drawingBitmap,
     replaceSession,
     resetUndoState,
@@ -308,6 +333,7 @@ export function useNativeDrawingSession({
     drawingSession,
     drawingLabels,
     canUndo,
+    unsavedStrokes,
     registerDrawingPane,
     updateDrawingOptions,
     beginBlankDrawing,
@@ -315,5 +341,6 @@ export function useNativeDrawingSession({
     handleDrawUndo,
     handleSaveDrawing,
     closeNativeDrawing,
+    requestCloseDrawing,
   };
 }

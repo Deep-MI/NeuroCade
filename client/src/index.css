@@ -737,13 +737,47 @@ input[type="range"]::-moz-focus-outer {
   color: var(--nc-tx-faint);
 }
 
-/* Native drawing controls in the layer pane. */
-.nc-viewer-drawing-tools {
-  margin-top: 0;
-  margin-bottom: 12px;
-  border: 1px solid var(--nc-border);
+/* Voxel edit controls: laid out like an expanded layer. The container query
+   lets tool and action buttons drop their text and keep centred icons when the
+   layer pane is narrow. */
+.nc-viewer-drawing-controls {
+  container-type: inline-size;
+}
+
+.nc-viewer-drawing-button-row {
+  display: grid;
+  gap: 4px;
+}
+
+.nc-viewer-drawing-button {
+  min-width: 0;
+  min-height: 26px;
+  overflow: hidden;
+  padding: 4px 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.nc-viewer-drawing-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 210px) {
+  .nc-viewer-drawing-button-label {
+    display: none;
+  }
+}
+
+.nc-viewer-drawing-error {
+  margin: 6px 7px 0;
+  border: 1px solid var(--nc-danger-border);
   border-radius: 4px;
-  background: var(--nc-bg-panel);
+  background: var(--nc-danger-bg);
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--nc-danger);
 }
 
 .nc-viewer-layer-list {

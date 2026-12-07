@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import type { Volume } from '../types';
 import type { DrawingLabelOption } from './useNativeDrawingSession';
 import { clampOpacity, parseEditableSliderValue } from './layerDisplay';
+import { resolveDrawingLabel } from './nativeDrawingHelpers';
 
 function formatRoundedSliderValue(value: number): string {
   return String(Math.round(value));
@@ -148,6 +149,8 @@ export const LayerOpacityControl = React.memo(function LayerOpacityControl({
 interface DrawingLabelControlProps {
   labels: DrawingLabelOption[];
   value: number;
+  tableName: string;
+  disabled?: boolean;
   onChange: (value: number) => void;
 }
 
@@ -158,45 +161,64 @@ function drawingLabelText(label: DrawingLabelOption | undefined, value: number):
 export const DrawingLabelControl = React.memo(function DrawingLabelControl({
   labels,
   value,
+  tableName,
+  disabled = false,
   onChange,
 }: DrawingLabelControlProps) {
   const selected = labels.find((label) => label.value === value);
   const selectedText = drawingLabelText(selected, value);
   const [draft, setDraft] = useState(selectedText);
+  const [problem, setProblem] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(selectedText);
+    setProblem(null);
   }, [selectedText]);
 
+  // Only labels in the colour table paint visibly, so anything else is
+  // reported instead of silently selected.
   const update = (text: string) => {
     setDraft(text);
-    const parsed = Number.parseInt(text, 10);
-    if (Number.isInteger(parsed) && parsed > 0) onChange(parsed);
+    const resolved = resolveDrawingLabel(text, labels, tableName);
+    if (resolved === null) {
+      setProblem(null);
+    } else if ('error' in resolved) {
+      setProblem(resolved.error);
+    } else {
+      setProblem(null);
+      onChange(resolved.value);
+    }
   };
 
   return (
-    <>
-      <span
-        className="h-3 w-3 shrink-0 rounded-sm border border-[var(--nc-border)]"
-        style={{ backgroundColor: selected?.color ?? 'transparent' }}
-        aria-hidden="true"
-      />
-      <input
-        type="text"
-        list="viewer-drawing-label-options"
-        value={draft}
-        onChange={(event) => update(event.currentTarget.value)}
-        onFocus={(event) => event.currentTarget.select()}
-        className="nc-viewer-layer-select nc-mono min-w-0 flex-1"
-        aria-label="Drawing label"
-        placeholder="Type a label name or number"
-      />
-      <datalist id="viewer-drawing-label-options">
-        {labels.map((label) => (
-          <option key={label.value} value={drawingLabelText(label, label.value)} />
-        ))}
-      </datalist>
-    </>
+    <div className="min-w-0 flex-1">
+      <div className="flex min-w-0 items-center gap-2">
+        <span
+          className="h-3 w-3 shrink-0 rounded-sm border border-[var(--nc-border)]"
+          style={{ backgroundColor: selected?.color ?? 'transparent' }}
+          aria-hidden="true"
+        />
+        <input
+          type="text"
+          list="viewer-drawing-label-options"
+          value={draft}
+          disabled={disabled}
+          onChange={(event) => update(event.currentTarget.value)}
+          onFocus={(event) => event.currentTarget.select()}
+          onBlur={() => { setDraft(selectedText); setProblem(null); }}
+          className={`nc-viewer-layer-select nc-mono min-w-0 flex-1 ${problem ? '!border-[var(--nc-danger)]' : ''}`}
+          aria-label="Drawing label"
+          aria-invalid={problem ? true : undefined}
+          placeholder="Label name or number"
+        />
+        <datalist id="viewer-drawing-label-options">
+          {labels.map((label) => (
+            <option key={label.value} value={drawingLabelText(label, label.value)} />
+          ))}
+        </datalist>
+      </div>
+      {problem && <div role="alert" className="mt-1 text-[10px] text-[var(--nc-danger)]">{problem}</div>}
+    </div>
   );
 });
 
