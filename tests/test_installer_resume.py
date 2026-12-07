@@ -104,11 +104,11 @@ def test_dropped_download_continues_from_received_bytes(tmp_path: Path) -> None:
 
 
 def test_failed_run_keeps_partial_file_for_the_next_run(tmp_path: Path) -> None:
-    result, target, offsets = _download(tmp_path, ["drop:1000", "drop:0", "drop:0", "drop:0"])
+    result, target, offsets = _download(tmp_path, ["drop:1000", "drop:0", "drop:0", "drop:0", "drop:0"])
 
     assert result.returncode == 1
     assert "rerun to continue" in result.stderr
-    assert offsets == [0, 1000, 1000, 1000]
+    assert offsets == [0, 1000, 1000, 1000, 1000]
     partial = target.with_name("app.sif.download")
     assert partial.read_bytes() == PAYLOAD[:1000]
 
@@ -142,3 +142,11 @@ def test_checksum_mismatch_of_a_fresh_download_fails_without_keeping_it(tmp_path
     assert offsets == [0]
     assert not target.exists()
     assert not target.with_name("app.sif.download").exists()
+
+
+def test_attempts_that_make_progress_do_not_count_against_the_limit(tmp_path: Path) -> None:
+    result, target, offsets = _download(tmp_path, ["drop:5000"] * 6 + ["full"])
+
+    assert result.returncode == 0, result.stderr
+    assert target.read_bytes() == PAYLOAD
+    assert offsets == [5000 * n for n in range(7)]

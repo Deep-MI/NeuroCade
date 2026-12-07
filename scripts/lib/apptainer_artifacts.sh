@@ -19,16 +19,20 @@ download_release_file() {
 # Download a large release asset that has a published checksum. An interrupted
 # transfer continues from the bytes already received, both between attempts and
 # on the next installer run: the partial file is kept on failure, and only the
-# checksum decides whether the assembled file is accepted.
+# checksum decides whether the assembled file is accepted. As in the bridge's
+# Python downloader, only attempts that receive nothing count toward the limit
+# of 4, so a slow but moving download is not abandoned.
 download_verified_release_file() {
-  local url="$1" target="$2" expected_digest="$3" temporary attempt status resumed restarted=0
+  local url="$1" target="$2" expected_digest="$3" temporary status before after resumed restarted=0 failures=0
   local -a output=(--silent --show-error)
   [[ -t 2 ]] && output=(--progress-bar)
   temporary="${target}.download"
   mkdir -p "$(dirname "$target")"
-  for ((attempt = 1; attempt <= 4; attempt++)); do
+  while (( failures < 4 )); do
+    before=0
+    [[ -f "$temporary" ]] && before=$(wc -c <"$temporary" | tr -d ' ')
     resumed=0
-    [[ -s "$temporary" ]] && resumed=1
+    (( before > 0 )) && resumed=1
     status=0
     curl -fL --connect-timeout 15 --speed-limit 1 --speed-time 60 --continue-at - \
       "${output[@]}" "$url" -o "$temporary" || status=$?
@@ -47,7 +51,10 @@ download_verified_release_file() {
       restarted=1
       continue
     fi
-    (( attempt < 4 )) && sleep $((2 * attempt))
+    after=0
+    [[ -f "$temporary" ]] && after=$(wc -c <"$temporary" | tr -d ' ')
+    if (( after > before )); then failures=0; else failures=$((failures + 1)); fi
+    (( failures < 4 )) && sleep $((2 * (failures > 0 ? failures : 1)))
   done
   [[ -s "$temporary" ]] && echo "Download of ${url##*/} was interrupted; rerun to continue it." >&2
   return 1

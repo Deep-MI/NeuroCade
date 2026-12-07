@@ -11,13 +11,8 @@ from typing import Any
 import pytest
 import requests
 from neurocade_runtime_tools.bridge_cli import _CliImageProgress
-from neurocade_runtime_tools.images import (
-    _ApptainerPullProgress,
-    _DockerPullProgress,
-    _pull_apptainer_image,
-    _TransferRate,
-    download_verified_file,
-)
+from neurocade_runtime_tools.downloads import _TransferRate, download_verified_file
+from neurocade_runtime_tools.pull_progress import _ApptainerPullProgress, _DockerPullProgress, _pull_apptainer_image
 
 URL = "https://example.test/tool.sif"
 PAYLOAD = bytes(range(256)) * 64  # 16 KiB
@@ -87,12 +82,12 @@ class _FakeServer:
 @pytest.fixture
 def sleeps(monkeypatch: pytest.MonkeyPatch) -> list[float]:
     recorded: list[float] = []
-    monkeypatch.setattr("neurocade_runtime_tools.images.time.sleep", recorded.append)
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.time.sleep", recorded.append)
     return recorded
 
 
 def _serve(monkeypatch: pytest.MonkeyPatch, server: _FakeServer) -> None:
-    monkeypatch.setattr("neurocade_runtime_tools.images.requests.get", server.get)
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", server.get)
 
 
 def _checksum(payload: bytes = PAYLOAD) -> str:
@@ -342,7 +337,7 @@ def test_apptainer_pull_failure_keeps_the_diagnostic(monkeypatch: pytest.MonkeyP
         on_frame("Copying blob 3f4ca61aafcd [=>] 1MiB / 30MiB")
         return 255, "FATAL:   While making image from oci registry: manifest unknown\r\n"
 
-    monkeypatch.setattr("neurocade_runtime_tools.images._run_pty_command", fake_run)
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress._run_pty_command", fake_run)
     updates: list[dict[str, object]] = []
 
     with pytest.raises(RuntimeError, match="manifest unknown"):
