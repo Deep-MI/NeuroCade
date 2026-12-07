@@ -6,6 +6,7 @@ import codecs
 import errno
 import hashlib
 import json
+import math
 import os
 import pty
 import re
@@ -13,6 +14,7 @@ import shutil
 import subprocess
 import threading
 import time
+from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 from typing import cast
@@ -53,6 +55,9 @@ _GIB = 1024**3
 _DOWNLOAD_ATTEMPTS = 4
 _DOWNLOAD_RETRY_DELAY_SECONDS = 2
 _TRANSIENT_DOWNLOAD_STATUSES = {408, 425, 429, 500, 502, 503, 504}
+_RATE_WINDOW_SECONDS = 10.0
+_RATE_MINIMUM_SPAN_SECONDS = 1.0
+_CONTENT_RANGE = re.compile(r"^bytes\s+(?P<start>[0-9]+)-[0-9]+/(?P<total>[0-9]+|\*)$", re.IGNORECASE)
 _VERSION_SCOPED_NEURODESK_IMAGE = re.compile(
     r"^vnmd/[A-Za-z0-9][A-Za-z0-9._-]*_[A-Za-z0-9][A-Za-z0-9._-]*:latest$"
 )
@@ -217,6 +222,36 @@ def _byte_value(value: str, unit: str) -> int:
     return int(float(value) * _BYTE_UNITS[unit.lower()])
 
 
+class _TransferRate:
+    """Recent transfer speed and the time left at that speed.
+
+    Speed is averaged over a sliding window so short bursts and pauses do not
+    make the estimate jump. A byte count that goes backwards (a restarted
+    transfer) starts a new measurement.
+    """
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._samples: deque[tuple[float, int]] = deque()
+
+    def update(self, current: int, total: int | None) -> dict[str, int]:
+        now = self._clock()
+        if self._samples and current < self._samples[-1][1]:
+            self._samples.clear()
+        self._samples.append((now, current))
+        while len(self._samples) > 2 and now - self._samples[1][0] >= _RATE_WINDOW_SECONDS:
+            self._samples.popleft()
+        started_at, started_bytes = self._samples[0]
+        elapsed = now - started_at
+        if elapsed < _RATE_MINIMUM_SPAN_SECONDS or current <= started_bytes:
+            return {}
+        rate = (current - started_bytes) / elapsed
+        estimate = {"bytes_per_second": int(rate)}
+        if total and total > current:
+            estimate["eta_seconds"] = math.ceil((total - current) / rate)
+        return estimate
+
+
 class _DockerPullProgress:
     """Translate Docker's TTY layer and byte statuses into structured progress."""
 
@@ -237,6 +272,7 @@ class _DockerPullProgress:
         self.extraction_bytes: dict[str, tuple[int, int]] = {}
         self.last_payload: dict[str, object] | None = None
         self.last_activity_publish_at = 0.0
+        self.download_rate = _TransferRate()
 
     def publish(
         self,
@@ -245,6 +281,8 @@ class _DockerPullProgress:
         progress: float | None = None,
         current_bytes: int | None = None,
         total_bytes: int | None = None,
+        bytes_per_second: int | None = None,
+        eta_seconds: int | None = None,
         cached: bool = False,
     ) -> None:
         if self.observer is None:
@@ -264,6 +302,10 @@ class _DockerPullProgress:
             payload["current_bytes"] = current_bytes
         if total_bytes is not None:
             payload["total_bytes"] = total_bytes
+        if bytes_per_second is not None:
+            payload["bytes_per_second"] = bytes_per_second
+        if eta_seconds is not None:
+            payload["eta_seconds"] = eta_seconds
         self.last_payload = payload
         self.last_activity_publish_at = time.monotonic()
         self.observer(payload)
@@ -320,11 +362,18 @@ class _DockerPullProgress:
         if status == "Downloading" and self.download_bytes:
             current_bytes = sum(current for current, _total in self.download_bytes.values())
             total_bytes = sum(total for _current, total in self.download_bytes.values())
+            # Docker reports a layer's size only once that layer starts, so the
+            # total is final (and a time estimate meaningful) only when every
+            # layer has either reported its size or finished.
+            sizes_known = self.layers <= set(self.download_bytes) | self.downloaded
+            rate = self.download_rate.update(current_bytes, total_bytes if sizes_known else None)
             self.publish(
                 phase="downloading",
                 progress=current_bytes / total_bytes if total_bytes else None,
                 current_bytes=current_bytes,
                 total_bytes=total_bytes or None,
+                bytes_per_second=rate.get("bytes_per_second"),
+                eta_seconds=rate.get("eta_seconds"),
             )
             return True
         if status == "Pull complete":
@@ -341,26 +390,24 @@ def _progress_frames(value: str) -> tuple[list[str], str]:
     return parts[:-1], parts[-1]
 
 
-def _pull_docker_image(
-    reference: str,
+def _run_pty_command(
+    command: list[str],
     *,
-    platform: str | None,
+    on_frame: Callable[[str], object],
+    on_output: Callable[[], None],
     process_observer: ProcessObserver | None,
-    progress_observer: ProgressObserver | None,
-    metadata: dict[str, object] | None = None,
-) -> None:
-    tracker = _DockerPullProgress(reference, progress_observer, metadata=metadata)
-    tracker.publish(phase="downloading")
+) -> tuple[int, str]:
+    """Run a pull command on a pseudo-terminal so it draws its progress display.
+
+    Each redrawn display line is passed to ``on_frame``; ``on_output`` runs after
+    every chunk of output. Returns the exit status and the full output.
+    """
     master_fd, slave_fd = pty.openpty()
     process: subprocess.Popen[bytes] | None = None
     output: list[str] = []
     decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
     pending = ""
     try:
-        command = ["docker", "pull"]
-        if platform is not None:
-            command.extend(["--platform", platform])
-        command.append(reference)
         process = subprocess.Popen(
             command,
             stdin=subprocess.DEVNULL,
@@ -385,22 +432,12 @@ def _pull_docker_image(
             output.append(text)
             frames, pending = _progress_frames(pending + text)
             for frame in frames:
-                tracker.feed(frame)
-            tracker.note_output()
+                on_frame(frame)
+            on_output()
         pending += decoder.decode(b"", final=True)
         if pending:
-            tracker.feed(pending)
-        returncode = process.wait()
-        if returncode != 0:
-            diagnostic = _ANSI_ESCAPE.sub("", "".join(output)).replace("\r", "\n")
-            lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
-            detail = "\n".join(lines[-20:])
-            message = f"Docker image pull failed for {reference}"
-            if detail:
-                message += f":\n{detail}"
-            raise RuntimeError(message)
-        tracker.publish(phase="verifying")
-        tracker.publish(phase="ready", progress=1.0)
+            on_frame(pending)
+        return process.wait(), "".join(output)
     except BaseException:
         if process is not None:
             _terminate_process_group(process)
@@ -411,6 +448,113 @@ def _pull_docker_image(
             os.close(slave_fd)
         if process_observer is not None:
             process_observer(None)
+
+
+def _failure_detail(output: str) -> str:
+    diagnostic = _ANSI_ESCAPE.sub("", output).replace("\r", "\n")
+    lines = [line.strip() for line in diagnostic.splitlines() if line.strip()]
+    return "\n".join(lines[-20:])
+
+
+def _pull_docker_image(
+    reference: str,
+    *,
+    platform: str | None,
+    process_observer: ProcessObserver | None,
+    progress_observer: ProgressObserver | None,
+    metadata: dict[str, object] | None = None,
+) -> None:
+    tracker = _DockerPullProgress(reference, progress_observer, metadata=metadata)
+    tracker.publish(phase="downloading")
+    command = ["docker", "pull"]
+    if platform is not None:
+        command.extend(["--platform", platform])
+    command.append(reference)
+    returncode, output = _run_pty_command(
+        command,
+        on_frame=tracker.feed,
+        on_output=tracker.note_output,
+        process_observer=process_observer,
+    )
+    if returncode != 0:
+        detail = _failure_detail(output)
+        message = f"Docker image pull failed for {reference}"
+        if detail:
+            message += f":\n{detail}"
+        raise RuntimeError(message)
+    tracker.publish(phase="verifying")
+    tracker.publish(phase="ready", progress=1.0)
+
+
+_APPTAINER_BLOB = re.compile(r"^Copying (?:blob|config) (?:sha256:)?(?P<blob>[0-9a-f]{6,64})\b(?P<detail>.*)$")
+_APPTAINER_CONVERTING = re.compile(r"Creating SIF file|Extracting OCI image|Inserting Apptainer configuration")
+
+
+class _ApptainerPullProgress:
+    """Structured progress for ``apptainer pull docker://...``.
+
+    Apptainer prints a "Copying blob" line per layer, with byte counts while a
+    terminal is attached, then converts the layers into a SIF file. Layer sizes
+    appear only as each layer starts, so no total or time estimate is reported;
+    received bytes, speed and the conversion phase are.
+    """
+
+    def __init__(self, observer: Callable[[dict[str, object]], None]) -> None:
+        self.observer = observer
+        self.blob_bytes: dict[str, int] = {}
+        self.completed: set[str] = set()
+        self.phase = "downloading"
+        self.rate = _TransferRate()
+
+    def feed(self, line: str) -> None:
+        cleaned = _ANSI_ESCAPE.sub("", line).strip()
+        if _APPTAINER_CONVERTING.search(cleaned):
+            if self.phase != "converting":
+                self.phase = "converting"
+                self.observer({"phase": "converting"})
+            return
+        match = _APPTAINER_BLOB.match(cleaned)
+        if match is None or self.phase != "downloading":
+            return
+        blob, detail = match.group("blob"), match.group("detail")
+        byte_progress = _DOCKER_BYTE_PROGRESS.search(detail)
+        if byte_progress is not None:
+            current = _byte_value(byte_progress.group("current"), byte_progress.group("current_unit"))
+            total = _byte_value(byte_progress.group("total"), byte_progress.group("total_unit"))
+            self.blob_bytes[blob] = min(current, total)
+        if re.search(r"\b(?:done|skipped)\b", detail):
+            self.completed.add(blob)
+        current_bytes = sum(self.blob_bytes.values())
+        update: dict[str, object] = {"phase": "downloading", "completed_layers": len(self.completed)}
+        if self.blob_bytes:
+            estimate = self.rate.update(current_bytes, None)
+            if current_bytes:
+                update["current_bytes"] = current_bytes
+                update.update(estimate)
+        self.observer(update)
+
+
+def _pull_apptainer_image(
+    reference: str,
+    destination: Path,
+    *,
+    process_observer: ProcessObserver | None,
+    progress_observer: Callable[[dict[str, object]], None],
+) -> None:
+    tracker = _ApptainerPullProgress(progress_observer)
+    progress_observer({"phase": "downloading"})
+    returncode, output = _run_pty_command(
+        ["apptainer", "pull", "--force", str(destination), f"docker://{reference}"],
+        on_frame=tracker.feed,
+        on_output=lambda: None,
+        process_observer=process_observer,
+    )
+    if returncode != 0:
+        detail = _failure_detail(output)
+        message = f"Apptainer image pull failed for {reference}"
+        if detail:
+            message += f":\n{detail}"
+        raise RuntimeError(message)
 
 
 def sha256_file(path: Path) -> str:
@@ -431,6 +575,17 @@ def sif_cache_path(spec: RuntimeImageSpec, image_dir: Path) -> Path:
     return image_dir / f"{stem}.sif"
 
 
+def _resume_offset(response: requests.Response, offset: int) -> tuple[int, int | None] | None:
+    """Return where a ranged response continues and the full size, if it does."""
+    if response.status_code != 206:
+        return None
+    match = _CONTENT_RANGE.match(response.headers.get("Content-Range", "").strip())
+    if match is None or int(match.group("start")) != offset:
+        return None
+    total = match.group("total")
+    return offset, None if total == "*" else int(total)
+
+
 def _download_file_once(
     url: str,
     partial: Path,
@@ -438,12 +593,26 @@ def _download_file_once(
     is_cancelled: Callable[[], bool] | None,
     progress_observer: ProgressObserver | None,
     label: str,
+    rate: _TransferRate,
 ) -> None:
-    with requests.get(url, stream=True, timeout=(15, 60)) as response:
+    """Fetch ``url`` into ``partial``, continuing an existing partial file when possible."""
+    offset = partial.stat().st_size if partial.is_file() else 0
+    headers = {"Range": f"bytes={offset}-"} if offset else None
+    with requests.get(url, stream=True, timeout=(15, 60), headers=headers) as response:
+        if offset and response.status_code == 416:
+            # Nothing left to fetch past the partial file. It is either complete
+            # (the checksum decides) or not a prefix of this resource.
+            return
         response.raise_for_status()
-        total = int(response.headers.get("Content-Length") or 0)
-        current = 0
-        with partial.open("wb") as output:
+        resumed = _resume_offset(response, offset) if offset else None
+        if resumed is not None:
+            current, total = resumed
+            mode = "ab"
+        else:
+            # The server ignored the range request and sent the whole file.
+            current, mode = 0, "wb"
+            total = int(response.headers.get("Content-Length") or 0) or None
+        with partial.open(mode) as output:
             for chunk in response.iter_content(4 * 1024 * 1024):
                 if is_cancelled is not None and is_cancelled():
                     raise InterruptedError(f"{label} was canceled")
@@ -456,8 +625,23 @@ def _download_file_once(
                             "phase": "downloading",
                             "progress": current / total if total else None,
                             "current_bytes": current,
-                            "total_bytes": total or None,
+                            "total_bytes": total,
+                            **rate.update(current, total),
                         })
+
+
+def _retryable_download_error(exc: requests.RequestException) -> bool:
+    status = exc.response.status_code if exc.response is not None else None
+    if status is not None:
+        return status in _TRANSIENT_DOWNLOAD_STATUSES
+    if isinstance(exc, requests.exceptions.SSLError):
+        return False
+    # A connection dropped mid-body surfaces as ChunkedEncodingError.
+    return isinstance(exc, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError))
+
+
+def _partial_size(partial: Path) -> int:
+    return partial.stat().st_size if partial.is_file() else 0
 
 
 def download_verified_file(
@@ -469,7 +653,15 @@ def download_verified_file(
     progress_observer: ProgressObserver | None = None,
     label: str = "Download",
 ) -> Path:
-    """Download an HTTPS resource atomically and optionally verify its SHA-256."""
+    """Download an HTTPS resource atomically and optionally verify its SHA-256.
+
+    Interrupted transfers continue from the bytes already received, using an
+    HTTP range request. With an expected checksum the partial file is also kept
+    when the download fails or is canceled, so a later call continues it; the
+    checksum still decides whether the assembled file is accepted. Without a
+    checksum nothing could vouch for an old partial file, so each call starts
+    fresh. Only failures that make no progress count against the retry limit.
+    """
     if target.is_file() and (expected_sha256 is None or sha256_file(target) == expected_sha256):
         return target
     parsed = urlparse(url)
@@ -477,10 +669,16 @@ def download_verified_file(
         raise ValueError(f"{label} URL must use HTTPS")
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = target.with_suffix(target.suffix + ".partial")
-    partial.unlink(missing_ok=True)
+    keep_partial = expected_sha256 is not None
+    if not keep_partial:
+        partial.unlink(missing_ok=True)
+    rate = _TransferRate()
+    failures = 0
+    restarted = False
+    succeeded = False
     try:
-        for attempt in range(1, _DOWNLOAD_ATTEMPTS + 1):
-            partial.unlink(missing_ok=True)
+        while True:
+            before = _partial_size(partial)
             try:
                 _download_file_once(
                     url,
@@ -488,20 +686,13 @@ def download_verified_file(
                     is_cancelled=is_cancelled,
                     progress_observer=progress_observer,
                     label=label,
+                    rate=rate,
                 )
-                if expected_sha256 is not None:
-                    actual = sha256_file(partial)
-                    if actual != expected_sha256:
-                        raise RuntimeError(f"{label} checksum mismatch: expected {expected_sha256}, got {actual}")
-                os.replace(partial, target)
-                return target
             except requests.RequestException as exc:
-                status = exc.response.status_code if exc.response is not None else None
-                retryable_transport = isinstance(exc, (requests.ConnectionError, requests.Timeout)) and not isinstance(
-                    exc, requests.exceptions.SSLError
-                )
-                retryable = status in _TRANSIENT_DOWNLOAD_STATUSES if status is not None else retryable_transport
-                if not retryable or attempt == _DOWNLOAD_ATTEMPTS:
+                if not _retryable_download_error(exc):
+                    raise
+                failures = 0 if _partial_size(partial) > before else failures + 1
+                if failures >= _DOWNLOAD_ATTEMPTS:
                     raise
                 if is_cancelled is not None and is_cancelled():
                     raise InterruptedError(f"{label} was canceled") from exc
@@ -509,13 +700,30 @@ def download_verified_file(
                     progress_observer({
                         "kind": "image",
                         "phase": "retrying",
-                        "attempt": attempt + 1,
+                        "attempt": failures + 1,
                         "attempts": _DOWNLOAD_ATTEMPTS,
+                        "current_bytes": _partial_size(partial),
                     })
-                time.sleep(_DOWNLOAD_RETRY_DELAY_SECONDS * attempt)
+                time.sleep(_DOWNLOAD_RETRY_DELAY_SECONDS * max(1, failures))
+                continue
+            if expected_sha256 is not None:
+                actual = sha256_file(partial) if partial.is_file() else None
+                if actual != expected_sha256:
+                    partial.unlink(missing_ok=True)
+                    # A partial file left by an earlier, different resource can
+                    # only be detected here; fetch the whole file once more.
+                    if before > 0 and not restarted:
+                        restarted = True
+                        continue
+                    raise RuntimeError(f"{label} checksum mismatch: expected {expected_sha256}, got {actual}")
+            elif not partial.is_file():
+                raise RuntimeError(f"{label} returned no content")
+            os.replace(partial, target)
+            succeeded = True
+            return target
     finally:
-        partial.unlink(missing_ok=True)
-    raise AssertionError("unreachable")
+        if not succeeded and not keep_partial:
+            partial.unlink(missing_ok=True)
 
 
 def prepare_image(
@@ -605,10 +813,11 @@ def prepare_image(
             partial = target.with_suffix(".sif.partial")
             partial.unlink(missing_ok=True)
             try:
-                run_managed_command(
-                    ["apptainer", "pull", "--force", str(partial), f"docker://{spec.apptainer_reference}"],
-                    check=True,
+                _pull_apptainer_image(
+                    spec.apptainer_reference,
+                    partial,
                     process_observer=process_observer,
+                    progress_observer=publish_apptainer,
                 )
                 if spec.converted_sif_sha256:
                     actual = sha256_file(partial)

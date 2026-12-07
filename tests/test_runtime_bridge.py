@@ -187,9 +187,9 @@ def test_apptainer_pull_uses_digest_without_tag(monkeypatch: pytest.MonkeyPatch,
     def fake_run(command: list[str], **_kwargs):  # noqa: ANN202
         commands.append(command)
         Path(command[3]).write_bytes(b"sif")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return 0, ""
 
-    monkeypatch.setattr("neurocade_runtime_tools.images.run_managed_command", fake_run)
+    monkeypatch.setattr("neurocade_runtime_tools.images._run_pty_command", fake_run)
     prepared = prepare_image(
         RuntimeImageSpec("deepmi/fastsurfer:1.0", oci_digest=digest),
         backend="apptainer",

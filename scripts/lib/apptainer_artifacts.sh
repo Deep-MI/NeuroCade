@@ -16,6 +16,43 @@ download_release_file() {
   mv "$temporary" "$target"
 }
 
+# Download a large release asset that has a published checksum. An interrupted
+# transfer continues from the bytes already received, both between attempts and
+# on the next installer run: the partial file is kept on failure, and only the
+# checksum decides whether the assembled file is accepted.
+download_verified_release_file() {
+  local url="$1" target="$2" expected_digest="$3" temporary attempt status resumed restarted=0
+  local -a output=(--silent --show-error)
+  [[ -t 2 ]] && output=(--progress-bar)
+  temporary="${target}.download"
+  mkdir -p "$(dirname "$target")"
+  for ((attempt = 1; attempt <= 4; attempt++)); do
+    resumed=0
+    [[ -s "$temporary" ]] && resumed=1
+    status=0
+    curl -fL --connect-timeout 15 --speed-limit 1 --speed-time 60 --continue-at - \
+      "${output[@]}" "$url" -o "$temporary" || status=$?
+    if [[ -s "$temporary" ]] && verify_release_file "$temporary" "$expected_digest"; then
+      mv "$temporary" "$target"
+      return 0
+    fi
+    # 33: the server cannot continue a range; 0: the file is complete but
+    # differs, so the bytes it continued were not this asset's. Start over once.
+    if [[ $status -eq 33 || $status -eq 0 ]]; then
+      rm -f "$temporary"
+      if [[ $status -eq 0 && ( $resumed -eq 0 || $restarted -eq 1 ) ]]; then
+        echo "Checksum verification failed for ${url##*/}." >&2
+        return 1
+      fi
+      restarted=1
+      continue
+    fi
+    (( attempt < 4 )) && sleep $((2 * attempt))
+  done
+  [[ -s "$temporary" ]] && echo "Download of ${url##*/} was interrupted; rerun to continue it." >&2
+  return 1
+}
+
 checksum_from_asset() {
   local checksum_file="$1" expected_name="$2" digest listed_name extra
   read -r digest listed_name extra <"$checksum_file" || return 1
@@ -101,14 +138,12 @@ install_latest_apptainer_release() {
   }
 
   echo "Downloading NeuroCade $version for Apptainer..."
-  download_release_file "$release_base/$sif_name" "$release_dir/$sif_name" || return 1
-  verify_release_file "$release_dir/$sif_name" "$sif_checksum" || {
-    echo "Application SIF checksum verification failed." >&2
+  download_verified_release_file "$release_base/$sif_name" "$release_dir/$sif_name" "$sif_checksum" || {
+    echo "Could not download a verified application SIF." >&2
     return 1
   }
-  download_release_file "$release_base/$bridge_name" "$release_dir/$bridge_name" || return 1
-  verify_release_file "$release_dir/$bridge_name" "$bridge_checksum" || {
-    echo "Runtime bridge checksum verification failed." >&2
+  download_verified_release_file "$release_base/$bridge_name" "$release_dir/$bridge_name" "$bridge_checksum" || {
+    echo "Could not download a verified runtime bridge." >&2
     return 1
   }
 

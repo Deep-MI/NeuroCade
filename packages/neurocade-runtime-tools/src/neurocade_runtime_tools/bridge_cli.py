@@ -16,6 +16,18 @@ from .execution import run_managed_command
 from .images import download_verified_file, load_image_manifest, prepare_image
 
 
+def _format_time_left(value: object) -> str | None:
+    if not isinstance(value, int) or value < 0:
+        return None
+    if value < 60:
+        return f"{max(1, value)} s left"
+    minutes = round(value / 60)
+    if minutes < 60:
+        return f"{minutes} min left"
+    hours, rest = divmod(minutes, 60)
+    return f"{hours} h {rest} min left" if rest else f"{hours} h left"
+
+
 def _format_bytes(value: object) -> str | None:
     if not isinstance(value, int) or value < 0:
         return None
@@ -53,12 +65,21 @@ class _CliImageProgress:
             details.append(f"{current} / {total}")
         elif current:
             details.append(current)
+        speed = _format_bytes(payload.get("bytes_per_second"))
+        if speed and phase == "downloading":
+            details.append(f"{speed}/s")
         completed = payload.get("completed_layers")
         layer_total = payload.get("total_layers")
         if isinstance(completed, int) and isinstance(layer_total, int) and layer_total > 0:
             details.append(f"{completed}/{layer_total} layers")
         if isinstance(progress, (int, float)):
             details.append(f"{max(0, min(100, round(float(progress) * 100)))}%")
+        time_left = _format_time_left(payload.get("eta_seconds"))
+        if time_left and phase == "downloading":
+            details.append(time_left)
+        attempt, attempts = payload.get("attempt"), payload.get("attempts")
+        if phase == "retrying" and isinstance(attempt, int) and isinstance(attempts, int):
+            details.append(f"attempt {attempt} of {attempts}")
         if payload.get("cached") is True:
             details.append("cached")
         suffix = f" ({', '.join(details)})" if details else ""
