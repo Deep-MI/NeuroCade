@@ -159,7 +159,8 @@ tools:
         --sid "${OUTPUT_NAME}" \
         --allow_root \
         --device "${DEVICE}" \
-        --viewagg_device "${DEVICE}"
+        --viewagg_device "${DEVICE}" \
+        --threads "${THREADS}"
 
   - id: fastsurfer_segmentation
     image: "@fastsurfer"
@@ -243,7 +244,8 @@ tools:
         --seg_only \
         --allow_root \
         --device "${DEVICE}" \
-        --viewagg_device "${DEVICE}"
+        --viewagg_device "${DEVICE}" \
+        --threads "${THREADS}"
 
   - id: fastsurfer_fast
     image: "@fastsurfer"
@@ -303,4 +305,5 @@ tools:
         --no_hypothal \
         --allow_root \
         --device "${DEVICE}" \
-        --viewagg_device "${DEVICE}"
+        --viewagg_device "${DEVICE}" \
+        --threads "${THREADS}"

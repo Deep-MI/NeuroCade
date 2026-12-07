@@ -14,6 +14,7 @@ from neurocade_runtime_tools.container_request import RuntimeBind, build_contain
 from neurocade_runtime_tools.execution import LinkedRuntimeBind, RuntimeExecutionRequest, execute_runtime_request
 from sqlalchemy.orm import Session
 
+from api_service.jobs.manager import queue_concurrency
 from api_service.runtime import settings
 from api_service.runtime_tools.runtime_images import runtime_image_spec
 from api_service.runtime_tools.workflow_catalog import (
@@ -192,6 +193,24 @@ def _readonly_array(name: str, values: tuple[str, ...] | list[str]) -> str:
     return f"readonly -a {name}=({rendered})"
 
 
+def _threads_prologue(queue: str) -> list[str]:
+    """Define ``THREADS``, the CPU threads one run of this workflow may use.
+
+    Tools such as FastSurfer default to a single thread. ``auto`` divides the
+    cores the tool container sees among the runs its queue executes at once,
+    so parallel runs on a shared server do not compete for the same cores.
+    """
+    configured = settings.workflow_threads
+    if configured != "auto":
+        return [f"readonly THREADS={int(configured)}"]
+    share = queue_concurrency(queue)
+    return [
+        "_neurocade_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)",
+        f"readonly THREADS=$(( _neurocade_cores / {share} > 0 ? _neurocade_cores / {share} : 1 ))",
+        "unset _neurocade_cores",
+    ]
+
+
 def workflow_script(prepared: PreparedWorkflow) -> str:
     """Build the trusted Bash program with safely quoted readonly context."""
     output_directories = sorted(
@@ -204,6 +223,7 @@ def workflow_script(prepared: PreparedWorkflow) -> str:
         f"readonly RUN_DIR={shlex.quote(prepared.container_run_dir)}",
         f"readonly CASE_ROOT={shlex.quote(prepared.container_root)}",
         f"readonly DEVICE={'cuda' if prepared.gpu_enabled else 'cpu'}",
+        *_threads_prologue(tool.execution.queue),
         'mkdir -p "${RUN_DIR}"',
     ]
     if prepared.host_output_root is not None:

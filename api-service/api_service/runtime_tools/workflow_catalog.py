@@ -146,7 +146,8 @@ class NeuroimagingWorkflow(StrictWorkflowModel):
     script: str = Field(
         description=(
             "Bash script. Available runtime variables are ${INPUTS[n]}, ${OUTPUTS[n]}, "
-            "${RUN_DIR}, ${CASE_ROOT}, ${OUTPUT_ROOT}, and ${DEVICE}. Write declared files to their "
+            "${RUN_DIR}, ${CASE_ROOT}, ${OUTPUT_ROOT}, ${DEVICE}, and ${THREADS} (CPU threads for this run; "
+            "pass it to the tool's thread option). Write declared files to their "
             "${OUTPUTS[n]} paths. Every runtime path reference must be directly enclosed in "
             "double quotes, for example command \"${INPUTS[0]}\" \"${OUTPUTS[0]}\". "
             "Output {run_id} templates are resolved before execution; "

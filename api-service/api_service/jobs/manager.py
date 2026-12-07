@@ -79,6 +79,11 @@ def _default_concurrency() -> dict[str, int]:
     return {DEFAULT_QUEUE: api, FASTSURFER_QUEUE: fastsurfer, "pacs-import": 1}
 
 
+def queue_concurrency(queue: str) -> int:
+    """How many jobs ``queue`` runs at once under this process's configuration."""
+    return _default_concurrency().get(queue, _int_env("API_WORKER_CONCURRENCY", 2))
+
+
 class JobManager:
     """Register task functions and run submitted jobs on per-queue thread pools."""
 

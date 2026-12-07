@@ -3,7 +3,7 @@
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -47,6 +47,17 @@ class Settings(BaseSettings):
     max_upload_batch_size_bytes: int = Field(default=512 * 1024 * 1024 * 1024, gt=0, alias="MAX_UPLOAD_BATCH_SIZE_BYTES")
     dicom_zip_max_entries: int = Field(default=30_000, gt=0, alias="DICOM_ZIP_MAX_ENTRIES")
     dicom_zip_max_expanded_bytes: int = Field(default=4 * 1024 * 1024 * 1024, alias="DICOM_ZIP_MAX_EXPANDED_BYTES")
+    # CPU threads per workflow run: "auto" shares the tool container's cores
+    # among the runs its queue allows at once, or a fixed positive number.
+    workflow_threads: str = Field(default="auto", alias="WORKFLOW_THREADS")
+
+    @field_validator("workflow_threads", mode="before")
+    @classmethod
+    def _validate_workflow_threads(cls, value: object) -> str:
+        text = str(value if value is not None else "auto").strip().lower() or "auto"
+        if text != "auto" and not (text.isdigit() and int(text) > 0):
+            raise ValueError("WORKFLOW_THREADS must be auto or a positive whole number")
+        return text
 
     clerk_publishable_key: str | None = Field(default=None, alias="CLERK_PUBLISHABLE_KEY")
     clerk_jwt_template: str | None = Field(default=None, alias="CLERK_JWT_TEMPLATE")
