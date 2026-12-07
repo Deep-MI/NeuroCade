@@ -123,15 +123,20 @@ def test_logs_are_read_after_listing_their_folder(tmp_path: Path, monkeypatch: p
         return real_listdir(path)
 
     monkeypatch.setattr(run_logs.os, "listdir", listdir)
-    real_read = Path.read_bytes
-    monkeypatch.setattr(Path, "read_bytes", lambda self: events.append(f"read {self.name}") or real_read(self))
+    real_open = run_logs.open_contained_log
+
+    def open_log(path, root):  # noqa: ANN001, ANN202
+        events.append(f"read {Path(path).name}")
+        return real_open(path, root)
+
+    monkeypatch.setattr(run_logs, "open_contained_log", open_log)
 
     assert "90/320" in render_run_logs(tmp_path, RUN_ID)
     assert events[:2] == [f"list {run_dir.name}", "read stdout.log"]
 
     events.clear()
     assert read_run_log_page(tmp_path, RUN_ID)["text"] == "segmentation 90/320\n"
-    assert events == [f"list {run_dir.name}"]
+    assert events == [f"list {run_dir.name}", "read stdout.log"]
 
 
 def test_an_unreadable_run_folder_does_not_fail_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -164,3 +169,44 @@ def test_nnpack_warnings_are_dropped_but_progress_stays(tmp_path: Path) -> None:
         "39%|###       | 125/320 [18:10<28:29,  8.77s/batch]",
         "Axial inference finished",
     ]
+
+
+def test_a_log_replaced_by_a_link_outside_the_case_is_not_read(tmp_path: Path) -> None:
+    """A command could swap its log for a link to any file the app can read."""
+    case_dir = tmp_path / "case"
+    secret = tmp_path / "environ"
+    secret.write_text("CLERK_SECRET_KEY=hunter2\n", encoding="utf-8")
+    stdout_path, stderr_path = initialize_run_logs(case_dir, RUN_ID)
+    stdout_path.unlink()
+    stdout_path.symlink_to(secret)
+    stderr_path.write_text("visible error\n", encoding="utf-8")
+
+    rendered = render_run_logs(case_dir, RUN_ID)
+
+    assert "hunter2" not in rendered
+    assert "visible error" in rendered
+    with pytest.raises(ValueError, match="escapes the authorized root"):
+        read_run_log_page(case_dir, RUN_ID, stream="stdout")
+
+
+def test_a_run_folder_replaced_by_a_link_to_another_case_is_not_read(tmp_path: Path) -> None:
+    other_case = tmp_path / "other-case"
+    other_stdout, _ = initialize_run_logs(other_case, RUN_ID)
+    other_stdout.write_text("someone else's output\n", encoding="utf-8")
+    case_dir = tmp_path / "case"
+    run_dir = case_dir / "scripts" / "runs" / RUN_ID
+    run_dir.parent.mkdir(parents=True)
+    run_dir.symlink_to(other_stdout.parent, target_is_directory=True)
+
+    assert render_run_logs(case_dir, RUN_ID) == ""
+
+
+def test_links_that_stay_inside_the_case_still_read(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case"
+    stdout_path, _ = initialize_run_logs(case_dir, RUN_ID)
+    kept = case_dir / "kept.log"
+    kept.write_text("inside the case\n", encoding="utf-8")
+    stdout_path.unlink()
+    stdout_path.symlink_to(kept)
+
+    assert render_run_logs(case_dir, RUN_ID) == "inside the case\n"

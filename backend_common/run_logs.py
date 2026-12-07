@@ -6,6 +6,7 @@ import os
 import re
 from contextlib import suppress
 from pathlib import Path
+from typing import BinaryIO
 
 # Tool output is terminal output: it carries colour codes, cursor movement, and
 # backspaces that a terminal consumes but a browser renders as stray glyphs.
@@ -47,10 +48,38 @@ def _refresh_run_dir(run_dir: Path) -> None:
         os.listdir(run_dir)
 
 
-def _read_log_lines(path: Path) -> list[str]:
-    """Read a UTF-8 log file without allowing malformed output to fail a request."""
+def open_contained_log(path: Path, root: Path) -> BinaryIO | None:
+    """Open a run log for reading only if it really lies inside ``root``.
+
+    Run folders sit inside the case, which workflow and terminal commands can
+    write to. A command could replace its log, or the run folder, with a
+    symbolic link to any file the application can read (its environment,
+    another case); the log view would then show that file. The real location
+    must be a regular file inside ``root``, and the final open refuses a link
+    swapped in after the check.
+    """
     try:
-        raw = path.read_bytes().decode("utf-8", errors="replace")
+        base = root.resolve(strict=True)
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return None
+    if not resolved.is_relative_to(base) or not resolved.is_file():
+        return None
+    try:
+        descriptor = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    return os.fdopen(descriptor, "rb")
+
+
+def _read_log_lines(path: Path, root: Path) -> list[str]:
+    """Read a UTF-8 log file without allowing malformed output to fail a request."""
+    handle = open_contained_log(path, root)
+    if handle is None:
+        return []
+    try:
+        with handle:
+            raw = handle.read().decode("utf-8", errors="replace")
     except OSError:
         return []
     return [line + "\n" for line in raw.split("\n") if line]
@@ -98,8 +127,8 @@ def render_run_logs(case_dir: Path, run_id: str, *, max_lines: int = 1000) -> st
     """Render one run's stdout and stderr for terminal display."""
     stdout_path, stderr_path = run_log_paths(case_dir, run_id)
     _refresh_run_dir(stdout_path.parent)
-    combined = _read_log_lines(stdout_path)
-    stderr_lines = _read_log_lines(stderr_path)
+    combined = _read_log_lines(stdout_path, case_dir)
+    stderr_lines = _read_log_lines(stderr_path, case_dir)
     if stderr_lines:
         combined.extend(["--- STDERR ---\n", *stderr_lines])
 
@@ -133,12 +162,8 @@ def read_run_log_page(root: Path, run_id: str, *, stream: str = "stdout", offset
     if not resolved.is_relative_to(root.resolve()):
         raise ValueError("Run log escapes the authorized root")
     _refresh_run_dir(resolved.parent)
-    try:
-        with resolved.open("rb") as handle:
-            handle.seek(offset)
-            data = handle.read(max_bytes)
-            size = handle.seek(0, 2)
-    except FileNotFoundError:
+    handle = open_contained_log(path, root)
+    if handle is None:
         return {
             "stream": stream,
             "text": "",
@@ -148,6 +173,10 @@ def read_run_log_page(root: Path, run_id: str, *, stream: str = "stdout", offset
             "available": False,
             "has_more": False,
         }
+    with handle:
+        handle.seek(offset)
+        data = handle.read(max_bytes)
+        size = handle.seek(0, 2)
     return {
         "stream": stream,
         "text": data.decode("utf-8", errors="replace"),

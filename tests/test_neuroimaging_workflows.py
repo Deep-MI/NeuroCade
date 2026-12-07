@@ -644,3 +644,16 @@ def test_workflow_reports_unchanged_existing_output_as_preexisting(monkeypatch, 
 
     output = next(item for item in result["outputs"] if item["name"] == "whole_brain_segmentation")
     assert output["state"] == "preexisting"
+
+
+
+def test_workflow_results_do_not_read_logs_linked_outside_the_case(tmp_path):
+    case_root = tmp_path / "case"
+    case_root.mkdir()
+    secret = tmp_path / "environ"
+    secret.write_text("BRIDGE_TOKEN=secret-token", encoding="utf-8")
+    log = case_root / "stdout.log"
+    log.symlink_to(secret)
+
+    assert execution_module._read_log(log, case_root, 1000) == ""
+    assert execution_module._read_log(None, case_root, 1000) == ""

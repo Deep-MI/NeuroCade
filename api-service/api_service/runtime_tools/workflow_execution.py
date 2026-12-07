@@ -33,6 +33,7 @@ from api_service.runtime_tools.workflow_outputs import (
 )
 from backend_common.db import Case, run_with_sqlite_lock_retry
 
+from backend_common.run_logs import open_contained_log
 
 def warm_workflow_gpu_capabilities() -> dict[str, bool]:
     """Warm cached CUDA probes for configured GPU-capable Run Analysis images."""
@@ -278,17 +279,19 @@ def _output_records(
     return records
 
 
-def _read_log(path: Path | None, limit: int) -> str:
-    if path is None or not path.is_file():
+def _read_log(path: Path | None, root: Path, limit: int) -> str:
+    handle = open_contained_log(path, root) if path is not None else None
+    if handle is None:
         return ""
-    size = path.stat().st_size
-    if size <= limit:
-        return path.read_text(encoding="utf-8", errors="replace")
-    marker = f"\n...[truncated log of {size} bytes]...\n"
-    budget = max(0, limit - len(marker))
-    head_size = budget // 2
-    tail_size = budget - head_size
-    with path.open("rb") as handle:
+    with handle:
+        size = handle.seek(0, 2)
+        handle.seek(0)
+        if size <= limit:
+            return handle.read().decode("utf-8", errors="replace")
+        marker = f"\n...[truncated log of {size} bytes]...\n"
+        budget = max(0, limit - len(marker))
+        head_size = budget // 2
+        tail_size = budget - head_size
         head = handle.read(head_size)
         handle.seek(max(0, size - tail_size))
         tail = handle.read(tail_size)
@@ -381,8 +384,8 @@ def execute_prepared_workflow(
     policy = prepared.tool.return_policy
     try:
         result = execute_runtime_request(request)
-        stdout = result.stdout if stdout_path is None else _read_log(stdout_path, policy.max_stream_chars)
-        stderr = result.stderr if stderr_path is None else _read_log(stderr_path, policy.max_stream_chars)
+        stdout = result.stdout if stdout_path is None else _read_log(stdout_path, prepared.host_root, policy.max_stream_chars)
+        stderr = result.stderr if stderr_path is None else _read_log(stderr_path, prepared.host_root, policy.max_stream_chars)
         # Image preparation happens before the bridge opens container log files.
         # Preserve its diagnostic even when an older bridge only returned it in
         # the protocol response instead of writing it to the requested log path.
