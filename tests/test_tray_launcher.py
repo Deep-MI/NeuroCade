@@ -1,6 +1,6 @@
 """Contracts for the background status icon owned by scripts/lib/tray.sh.
 
-A detached launch in a desktop session shows a menu-bar / top-bar icon. The
+A launch from a terminal in a desktop session shows a menu-bar / top-bar icon. The
 launcher decides whether that is possible (desktop session, installed
 Electron, opt-out) and owns the icon's PID file, so a restart never stacks a
 second icon and a stop never leaves one behind. A stub Electron binary stands
@@ -239,3 +239,17 @@ def test_recorded_start_time_survives_reparenting(tmp_path: Path) -> None:
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, 9)
+
+
+def test_foreground_start_shows_the_icon_and_removes_it_on_exit() -> None:
+    """Pin the wiring the library tests above cannot reach: the start flow."""
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    assert '[[ "$DETACH" -eq 1 ]] || start_tray\n    runtime_start_application' in run_sh
+    for runtime in ("runtime_docker.sh", "runtime_apptainer.sh"):
+        library = (REPO_ROOT / "scripts/lib" / runtime).read_text(encoding="utf-8")
+        assert "trap 'stop_tray || true; stop_mcp_discovery" in library, runtime
+
+
+def test_desktop_window_launcher_never_adds_an_icon() -> None:
+    main = (REPO_ROOT / "client/electron/main.mjs").read_text(encoding="utf-8")
+    assert "[runtimeLauncher, 'start', '--no-tray']" in main

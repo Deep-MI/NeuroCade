@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # shellcheck shell=bash
-# Background status icon (macOS menu bar / Linux AppIndicator) for detached
-# launches. The icon is the Electron process client/electron/tray.mjs; this
+# Status icon (macOS menu bar / Linux AppIndicator) for launches from a
+# terminal. The icon is the Electron process client/electron/tray.mjs; this
 # library decides whether to show it and owns its PID file.
 #
-# NEUROCADE_TRAY=auto (default) shows the icon for `start -d` in a desktop
-# session when the client's Electron dependency is installed; true does the
-# same but explains why it was skipped; false (or `start --no-tray`) never
-# shows it. Foreground launches, including the desktop window launcher, own
-# the application themselves and never start the icon.
+# NEUROCADE_TRAY=auto (default) shows the icon for `start` and `start -d` in a
+# desktop session when the client's Electron dependency is installed; true
+# does the same but explains why it was skipped; false (or `start --no-tray`)
+# never shows it. A foreground start removes the icon when it exits. The
+# desktop window launcher passes --no-tray: its window is the indicator.
 
 TRAY_PID_FILE="$RUNTIME_DIR/tray.pid"
 TRAY_LOG="$RUNTIME_DIR/tray.log"

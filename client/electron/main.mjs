@@ -321,7 +321,8 @@ async function startBackendIfNeeded(appBaseUrl) {
   startedStack = true;
   // The generic launcher starts the native bridge and the matched application
   // runtime. It remains the owned foreground process for orderly shutdown.
-  backendChild = spawn('bash', [runtimeLauncher, 'start'], {
+  // This window is the running indicator, so no separate status icon.
+  backendChild = spawn('bash', [runtimeLauncher, 'start', '--no-tray'], {
     cwd: repoRoot,
     env: process.env,
     detached: true,

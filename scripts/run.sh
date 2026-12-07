@@ -74,8 +74,9 @@ Usage: ./scripts/run.sh [start|stop|status|logs|pull|build|prepare-tools|doctor|
 NEUROCADE_RUNTIME=docker|apptainer is required and selects both the application
 artifact and the host tool runtime. Start options: -d, --detach, --build, --port PORT, --mcp, --mcp-access read|standard, --no-tray.
 
-A detached start in a desktop session shows a NeuroCade status icon in the
-macOS menu bar or Linux top bar (NEUROCADE_TRAY=auto|true|false, default auto).
+A start in a desktop session shows a NeuroCade status icon in the macOS menu
+bar or Linux top bar while NeuroCade runs (NEUROCADE_TRAY=auto|true|false,
+default auto). A foreground start removes it when it exits.
 EOF
 }
 
@@ -462,7 +463,7 @@ case "$COMMAND" in
     if runtime_application_running && application_health; then
       mcp_check_existing || exit 1
       start_bridge
-      [[ "$DETACH" -eq 0 ]] || start_tray
+      start_tray
       print_browser_url "$(application_url)"
       exit 0
     fi
@@ -483,7 +484,7 @@ case "$COMMAND" in
     fi
     MCP_LAUNCHER_PID=$$
     if [[ "$DETACH" -eq 0 && "$MCP_ENABLED" == true ]]; then
-      trap 'stop_application; stop_bridge; rm -f "$RUNTIME_DIR/mcp.json"; exit 1' USR1
+      trap 'stop_tray || true; stop_application; stop_bridge; rm -f "$RUNTIME_DIR/mcp.json"; exit 1' USR1
     fi
     (
       if ! publish_mcp_descriptor; then
@@ -492,6 +493,9 @@ case "$COMMAND" in
       fi
     ) &
     MCP_DISCOVERY_PID=$!
+    # A foreground start shows the icon while it waits on the application; its
+    # exit handler removes the icon again. The desktop window passes --no-tray.
+    [[ "$DETACH" -eq 1 ]] || start_tray
     runtime_start_application
     if [[ "$DETACH" -eq 1 ]]; then
       wait_for_application

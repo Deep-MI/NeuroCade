@@ -119,12 +119,13 @@ loopback only.
 
 ### Status icon
 
-When `start -d` runs in a desktop session, NeuroCade shows a status icon in the
-macOS menu bar or the Ubuntu top bar while it runs in the background. Its menu
+When `start` or `start -d` runs in a desktop session, NeuroCade shows a status
+icon in the macOS menu bar or the Ubuntu top bar while it runs. Its menu
 shows whether the application is responding and how many workflows are in
 progress, opens NeuroCade in the browser, and stops NeuroCade (asking first while
 workflows are running). "Hide This Icon" removes only the icon; the next
-`start -d` shows it again. `./scripts/run.sh stop` removes it as well.
+start shows it again. `./scripts/run.sh stop` removes it as well, and a
+foreground `start` removes it when you stop it with Ctrl-C.
 
 The icon uses the client's Electron binary, the same one the desktop launcher
 uses. If it has not been downloaded yet, the icon is skipped; running
@@ -133,8 +134,8 @@ uses. If it has not been downloaded yet, the icon is skipped; running
 
 Set `NEUROCADE_TRAY=false` in `.env`, or pass `--no-tray`, to turn the icon off;
 `NEUROCADE_TRAY=true` reports why it could not be shown. It is never shown over
-SSH, without a display, or for foreground launches such as the desktop window,
-which owns its own window.
+SSH, without a display, or for the desktop window launcher, whose window
+already shows that NeuroCade is running.
 
 Ubuntu's default desktop shows the icon through its built-in AppIndicator
 extension. Desktops without StatusNotifierItem support, such as GNOME without

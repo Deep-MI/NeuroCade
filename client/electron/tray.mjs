@@ -1,4 +1,5 @@
-// Background status icon for NeuroCade started with `./scripts/run.sh start -d`.
+// Status icon for NeuroCade started from a terminal with `./scripts/run.sh start`
+// (foreground or `-d`).
 //
 // A browser-only launch leaves no window behind, so this small Electron
 // process shows a macOS menu-bar / Linux (AppIndicator) icon that reports

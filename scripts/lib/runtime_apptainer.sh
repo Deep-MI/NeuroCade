@@ -53,7 +53,7 @@ runtime_start_application() {
     "${APPTAINER_APP_COMMAND[@]}" &
     app_pid="$!"
     write_pid_file "$app_pid" "$APP_PID_FILE" || { kill "$app_pid" 2>/dev/null || true; fail "Could not record the Apptainer process identity"; }
-    trap 'stop_mcp_discovery || true; stop_application || true; stop_bridge || true' EXIT INT TERM
+    trap 'stop_tray || true; stop_mcp_discovery || true; stop_application || true; stop_bridge || true' EXIT INT TERM
     wait "$(sed -n '1p' "$APP_PID_FILE")"
   fi
 }
