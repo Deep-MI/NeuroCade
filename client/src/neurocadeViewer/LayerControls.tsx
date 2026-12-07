@@ -175,20 +175,25 @@ export const DrawingLabelControl = React.memo(function DrawingLabelControl({
     setProblem(null);
   }, [selectedText]);
 
-  // Only labels in the colour table paint visibly, so anything else is
-  // reported instead of silently selected.
-  const update = (text: string) => {
-    setDraft(text);
+  // Typing only edits the text, so multi-digit numbers and whole names can be
+  // entered. The label is applied on Enter, on leaving the field, or when a
+  // suggestion is picked; one missing from the colour table is reported, since
+  // it would paint nothing visible.
+  const commit = (text: string) => {
     const resolved = resolveDrawingLabel(text, labels, tableName);
     if (resolved === null) {
+      setDraft(selectedText);
       setProblem(null);
     } else if ('error' in resolved) {
       setProblem(resolved.error);
     } else {
       setProblem(null);
-      onChange(resolved.value);
+      if (resolved.value === value) setDraft(selectedText);
+      else onChange(resolved.value);
     }
   };
+
+  const optionTexts = labels.map((label) => drawingLabelText(label, label.value));
 
   return (
     <div className="min-w-0 flex-1">
@@ -203,9 +208,26 @@ export const DrawingLabelControl = React.memo(function DrawingLabelControl({
           list="viewer-drawing-label-options"
           value={draft}
           disabled={disabled}
-          onChange={(event) => update(event.currentTarget.value)}
+          onChange={(event) => {
+            const text = event.currentTarget.value;
+            setDraft(text);
+            setProblem(null);
+            // A suggestion picked from the list arrives as its full text.
+            if (optionTexts.includes(text)) commit(text);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              commit(draft);
+            } else if (event.key === 'Escape') {
+              setDraft(selectedText);
+              setProblem(null);
+            }
+          }}
           onFocus={(event) => event.currentTarget.select()}
-          onBlur={() => { setDraft(selectedText); setProblem(null); }}
+          onBlur={() => {
+            if (draft !== selectedText) commit(draft);
+          }}
           className={`nc-viewer-layer-select nc-mono min-w-0 flex-1 ${problem ? '!border-[var(--nc-danger)]' : ''}`}
           aria-label="Drawing label"
           aria-invalid={problem ? true : undefined}
