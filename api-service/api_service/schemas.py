@@ -381,6 +381,20 @@ class WorkflowInputFile(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
 
 
+class TerminalCommandRequest(BaseModel):
+    image_id: str = Field(min_length=1, max_length=128)
+    command: str = Field(max_length=16_000)
+
+
+class TerminalImage(BaseModel):
+    id: str
+    image: str
+
+
+class TerminalImagesResponse(BaseModel):
+    images: list[TerminalImage]
+
+
 class StartRunRequest(BaseModel):
     tool_id: str
     case_id: str

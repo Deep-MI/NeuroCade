@@ -176,6 +176,11 @@ export interface OutputsListResponse {
   volumes: OutputVolume[];
 }
 
+export interface TerminalImage {
+  id: string;
+  image: string;
+}
+
 export interface RunResult {
   run_id: string;
   case_id: string;

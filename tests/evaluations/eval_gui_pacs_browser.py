@@ -106,7 +106,7 @@ def test_pacs_search_select_and_duplicate(tmp_path, scenario):
                 page.get_by_role("button", name="Terminal", exact=True).click()
                 expect(page.get_by_test_id("terminal-job-status")).to_contain_text("PACS input sequence is incompatible or unverified")
                 expect(page.get_by_test_id("terminal-job-status")).to_contain_text("Choose a native, noncontrast structural T1")
-                expect(page.get_by_test_id("terminal-content")).not_to_contain_text("No analysis run yet")
+                expect(page.get_by_test_id("terminal-content")).not_to_contain_text("Nothing has run yet")
                 page.reload()
                 page.get_by_role("button", name="Terminal", exact=True).click()
                 expect(page.get_by_test_id("terminal-job-status")).to_contain_text("PACS input sequence is incompatible or unverified")

@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router';
 
-import { isRunFailed } from '../constants';
+import { isRunFailed, TERMINAL_RUN_TYPE } from '../constants';
 import type { AnalysisRunParams, CaseSummary, ChatMessage } from '../types';
 import * as api from '../utils/api';
 import { caseViewerPath } from '../utils/caseRoutes';
 import { workflowStatusNotificationId } from '../utils/runNotifications';
 import { ApiError } from '../utils/errorMessages';
 import { describeCancellation } from '../utils/runCancellation';
+
+const TERMINAL_FAST_POLL_WINDOW_MS = 15_000;
 
 interface UseAnalysisRunControllerArgs {
   initialWorkspaceId: string | null;
@@ -36,9 +38,15 @@ export function useAnalysisRunController({
   const [selectedToolId, setSelectedToolId] = useState<string | null>(null);
   const [runStatus, setRunStatus] = useState<string>('idle');
   const [runId, setRunId] = useState<string | null>(null);
+  // Which workflow the current run belongs to, so terminal commands are not
+  // reported like analyses.
+  const [runWorkflowId, setRunWorkflowId] = useState<string | null>(null);
   const [runError, setRunError] = useState<string | null>(null);
   const [runErrorCode, setRunErrorCode] = useState<string | null>(null);
   const [isSubmittingRun, setIsSubmittingRun] = useState(false);
+  const [isSubmittingCommand, setIsSubmittingCommand] = useState(false);
+  // Most terminal commands finish within seconds; poll quickly meanwhile.
+  const [fastPollUntil, setFastPollUntil] = useState<number | null>(null);
   const [queueMessage, setQueueMessage] = useState<string>('This workflow will run as a background job.');
 
   const handleRunAnalysis = useCallback((toolId: string) => {
@@ -94,6 +102,7 @@ export function useAnalysisRunController({
       });
       setRunStatus(data.status);
       setRunId(data.run_id);
+      setRunWorkflowId(params.tool_id);
       setActiveCaseId(data.case_id);
       if (data.workspace_id) {
         void navigate(caseViewerPath(data.workspace_id, data.case_id));
@@ -130,6 +139,25 @@ export function useAnalysisRunController({
     setLogs,
   ]);
 
+  // Errors are thrown back to the terminal's command line, which shows them
+  // in place without replacing the previous output.
+  const runTerminalCommand = useCallback(async (imageId: string, command: string) => {
+    if (!currentCaseId) throw new Error('Open a case first');
+    setIsSubmittingCommand(true);
+    try {
+      const data = await api.runTerminalCommand(currentCaseId, imageId, command);
+      setRunError(null);
+      setRunErrorCode(null);
+      setRunStatus(data.status);
+      setRunId(data.run_id);
+      setRunWorkflowId(TERMINAL_RUN_TYPE);
+      setFastPollUntil(Date.now() + TERMINAL_FAST_POLL_WINDOW_MS);
+      setLogs(`$ ${command}\nStarting…`);
+    } finally {
+      setIsSubmittingCommand(false);
+    }
+  }, [currentCaseId, setLogs]);
+
   useEffect(() => {
     if (!showConfirm || !initialWorkspaceId) return;
     void api.fetchQueueStatus(initialWorkspaceId)
@@ -158,9 +186,14 @@ export function useAnalysisRunController({
     isSubmittingRun,
     setRunId,
     setRunStatus,
+    runWorkflowId,
+    setRunWorkflowId,
     queueMessage,
     handleRunAnalysis,
     handleCancel,
     confirmRun,
+    runTerminalCommand,
+    isSubmittingCommand,
+    fastPollUntil,
   };
 }

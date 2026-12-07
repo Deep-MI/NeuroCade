@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     # CPU threads per workflow run: "auto" shares the tool container's cores
     # among the runs its queue allows at once, or a fixed positive number.
     workflow_threads: str = Field(default="auto", alias="WORKFLOW_THREADS")
+    # Longest a command typed into a case terminal may run.
+    terminal_command_timeout_s: float = Field(default=3600, gt=0, alias="TERMINAL_COMMAND_TIMEOUT_SECONDS")
 
     @field_validator("workflow_threads", mode="before")
     @classmethod

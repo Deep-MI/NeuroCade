@@ -2736,6 +2736,35 @@ input[type="range"]::-moz-focus-outer {
   border-color: var(--nc-interactive-border);
 }
 
+/* Unavailable while something runs: the placeholder says what, the field looks inert. */
+.chat-input:disabled {
+  background: var(--nc-bg-panel);
+  border-style: dashed;
+  color: var(--nc-tx-faint);
+  cursor: not-allowed;
+}
+
+.chat-input:disabled::placeholder {
+  color: var(--nc-tx-dim);
+  font-style: italic;
+}
+
+.terminal-command-input {
+  resize: none;
+  line-height: 1.45;
+  font-size: var(--nc-fs-xs);
+}
+
+.terminal-image-select {
+  max-width: 55%;
+  min-width: 0;
+  border: 1px solid var(--nc-border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: var(--nc-fs-2xs);
+  text-overflow: ellipsis;
+}
+
 .custom-scrollbar::-webkit-scrollbar {
   width: 6px;
 }

@@ -21,6 +21,7 @@ from api_service.cases.queries import (
     list_visible_cases,
 )
 from api_service.cases.run_operations import cancel_active_case_run, start_neuroimaging_run
+from api_service.cases.terminal import start_terminal_command, terminal_images
 from api_service.deps import get_context, get_db
 from api_service.helpers import get_workspace_for_user
 from api_service.jobs import job_manager
@@ -35,6 +36,8 @@ from api_service.schemas import (
     LinkedCaseCreateRequest,
     RunSummary,
     StartRunRequest,
+    TerminalCommandRequest,
+    TerminalImagesResponse,
     UploadResponse,
 )
 from backend_common.auth import AuthContext
@@ -220,6 +223,23 @@ async def start_run(
 ) -> RunSummary:
     """Create and submit a configured neuroimaging workflow for a case."""
     return await start_neuroimaging_run(db, context, request=request)
+
+
+@router.get("/terminal/images", response_model=TerminalImagesResponse)
+def list_terminal_images(context: AuthContext = Depends(get_context)) -> TerminalImagesResponse:
+    """List the tool images terminal commands can run in, default first."""
+    return TerminalImagesResponse(images=list(terminal_images()))
+
+
+@router.post("/cases/{case_id}/terminal", response_model=RunSummary)
+async def run_terminal_command(
+    case_id: str,
+    request: TerminalCommandRequest,
+    db: Session = Depends(get_db),
+    context: AuthContext = Depends(get_context),
+) -> RunSummary:
+    """Run one command in a tool container with the case mounted, when no run is active."""
+    return await start_terminal_command(db, context, case_id=case_id, request=request)
 
 
 @router.get("/cases/{case_id}/runs", response_model=list[RunSummary])

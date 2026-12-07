@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router';
 
-import { isRunActive, isRunTerminal } from '../constants';
+import { isRunActive, isRunTerminal, TERMINAL_RUN_TYPE } from '../constants';
 import { useCasePolling } from './useCasePolling';
 import { useCaseUploadModal } from './useCaseUploadModal';
 import { useAnalysisRunController } from './useAnalysisRunController';
@@ -158,14 +158,21 @@ export function useCaseWorkspaceController({
     setLogs,
     setChatNotifications,
   });
-  const { runId, runStatus, setRunId, setRunStatus, setRunError, setRunErrorCode } = runController;
+  const { runId, runStatus, setRunId, setRunStatus, setRunError, setRunErrorCode, setRunWorkflowId } = runController;
 
-  const setCurrentRun = useCallback((status: string, nextRunId?: string, errorMessage?: string | null, errorCode?: string | null) => {
+  const setCurrentRun = useCallback((
+    status: string,
+    nextRunId?: string,
+    errorMessage?: string | null,
+    errorCode?: string | null,
+    workflowId?: string,
+  ) => {
     setRunStatus(status);
     setRunId(nextRunId ?? null);
     setRunError(errorMessage ?? null);
     setRunErrorCode(errorCode ?? null);
-  }, [setRunId, setRunStatus, setRunError, setRunErrorCode]);
+    setRunWorkflowId(workflowId ?? null);
+  }, [setRunId, setRunStatus, setRunError, setRunErrorCode, setRunWorkflowId]);
 
   const loadCase = useCallback(async (caseId: string) => {
     const actionId = startWorkspaceAction();
@@ -189,7 +196,7 @@ export function useCaseWorkspaceController({
       try {
         const data = await api.fetchStatus(caseId);
         if (isStaleWorkspaceAction(actionId)) return;
-        setCurrentRun(data.status ?? 'unknown', data.runId, data.errorMessage, data.errorCode);
+        setCurrentRun(data.status ?? 'unknown', data.runId, data.errorMessage, data.errorCode, data.workflowId);
       } catch {
         if (isStaleWorkspaceAction(actionId)) return;
         setCurrentRun('unknown');
@@ -318,7 +325,7 @@ export function useCaseWorkspaceController({
         await fetchLogs(data.case_id);
         try {
           const status = await api.fetchStatus(data.case_id);
-          setCurrentRun(status.status ?? 'uploaded', status.runId, status.errorMessage, status.errorCode);
+          setCurrentRun(status.status ?? 'uploaded', status.runId, status.errorMessage, status.errorCode, status.workflowId);
         } catch {
           setCurrentRun('uploaded');
         }
@@ -388,6 +395,8 @@ export function useCaseWorkspaceController({
   const onTerminalStatus = useCallback((status: string, terminalRunId: string, workflowId?: string) => {
     const workflowName = analysisTools.find((tool) => tool.id === workflowId)?.label ?? workflowId ?? 'Workflow';
     if (currentCaseId) void fetchCaseFiles(currentCaseId);
+    // The terminal shows a command's outcome itself ([exit N]).
+    if (workflowId === TERMINAL_RUN_TYPE) return;
     setChatNotifications((previous) => [...previous, {
       notificationId: workflowStatusNotificationId(terminalRunId, status),
       role: 'info', content: `${workflowName} ${status}.`,
@@ -405,6 +414,7 @@ export function useCaseWorkspaceController({
     onRunChange: setCurrentRun,
     onTerminalStatus,
     onError: onPollingError,
+    fastUntil: runController.fastPollUntil,
   });
 
   useEffect(() => {
@@ -450,6 +460,9 @@ export function useCaseWorkspaceController({
     handleRunAnalysis: runController.handleRunAnalysis,
     handleCancel: runController.handleCancel,
     confirmRun: runController.confirmRun,
+    runTerminalCommand: runController.runTerminalCommand,
+    runWorkflowId: runController.runWorkflowId,
+    isSubmittingCommand: runController.isSubmittingCommand,
     fetchAvailableCases,
     fetchAnalysisTools,
     handleRenameCase,

@@ -12,7 +12,7 @@ import type { ChatMessage, GuiCommand, LocationInfo, MriViewerRef } from './type
 import { ConfirmationModal } from './components/ConfirmationModal';
 import { UploadCaseModal } from './components/UploadCaseModal';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { STATUS_CONFIG, isRunActive, isRunDone, isRunFailed } from './constants';
+import { STATUS_CONFIG, TERMINAL_RUN_TYPE, isRunActive, isRunDone, isRunFailed } from './constants';
 import { useCaseWorkspaceController } from './hooks/useCaseWorkspaceController';
 import { useCaseDownloads } from './hooks/useCaseDownloads';
 import { useGuiStateSync } from './hooks/useGuiStateSync';
@@ -305,13 +305,17 @@ function CaseWorkspace({ initialCaseId = null, initialWorkspaceId = null }: Case
   const modalAnalysisTool = controller.analysisTools.find((tool) => tool.id === controller.selectedAnalysisToolId)
     ?? selectedAnalysisTool;
   const displayedRunStatus = controller.isSubmittingRun ? 'starting' : controller.runStatus;
-  const terminalStatusMessage = isRunDone(displayedRunStatus)
-    ? '✓ Analysis job completed successfully.'
-    : isRunFailed(displayedRunStatus)
-      ? displayedRunStatus === 'canceled'
-        ? 'Analysis job canceled.'
-        : analysisFailureMessage(controller.runError, controller.runErrorCode)
-      : null;
+  const isTerminalCommand = controller.runWorkflowId === TERMINAL_RUN_TYPE;
+  // A terminal command reports its own outcome ([exit N]); only a cancel needs saying.
+  const terminalStatusMessage = isTerminalCommand
+    ? displayedRunStatus === 'canceled' ? 'Command canceled.' : null
+    : isRunDone(displayedRunStatus)
+      ? '✓ Analysis job completed successfully.'
+      : isRunFailed(displayedRunStatus)
+        ? displayedRunStatus === 'canceled'
+          ? 'Analysis job canceled.'
+          : analysisFailureMessage(controller.runError, controller.runErrorCode)
+        : null;
 
   return (
     <div className={`nc-shell ${isLight ? 'nc-light' : ''}`}>
@@ -373,6 +377,10 @@ function CaseWorkspace({ initialCaseId = null, initialWorkspaceId = null }: Case
             runStatus={displayedRunStatus}
             terminalOutput={terminalOutput}
             terminalStatusMessage={terminalStatusMessage}
+            onRunCommand={controller.runTerminalCommand}
+            onStopCommand={() => void controller.handleCancel()}
+            isTerminalCommand={isTerminalCommand}
+            isSubmittingCommand={controller.isSubmittingCommand}
             chatMessages={chatMessages}
             currentLocation={currentLocation}
             getMriSnapshots={() => mriViewerRef.current?.getSnapshots() ?? null}

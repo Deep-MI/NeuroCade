@@ -32,6 +32,8 @@ const FAILED_STATUSES = new Set(['error', 'failed', 'canceled']);
 const TERMINAL_STATUSES = new Set(['finished', 'completed', 'error', 'failed', 'canceled']);
 
 export const isRunActive   = (s: string): boolean => ACTIVE_STATUSES.has(s);
+/** Run type of a command typed into the case terminal (not an analysis). */
+export const TERMINAL_RUN_TYPE = 'terminal_command';
 export const isRunDone     = (s: string): boolean => DONE_STATUSES.has(s);
 export const isRunFailed   = (s: string): boolean => FAILED_STATUSES.has(s);
 export const isRunTerminal = (s: string): boolean => TERMINAL_STATUSES.has(s);

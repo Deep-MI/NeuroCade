@@ -74,3 +74,33 @@ void test('terminal transition refreshes data once and unchanged status still re
   assert.equal(events.at(-1), 'late detail');
   same();
 });
+
+void test('polls quickly during the fast window after a command, then at the normal pace', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let clock = 0;
+  let statusRequests = 0;
+  let logRequests = 0;
+  const stop = startCasePolling(options({
+    fastUntil: 1000,
+    now: () => clock,
+    fetchStatus: () => { statusRequests++; return Promise.resolve({ status: 'running', runId: 'run-A' }); },
+    fetchLogs: () => { logRequests++; return Promise.resolve(); },
+  }), new Set());
+
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(statusRequests, 1, 'first status check after 0.5 s');
+  assert.equal(logRequests, 1, 'first output check after 0.5 s');
+
+  clock = 1000;
+  t.mock.timers.tick(500);
+  await flush();
+  assert.equal(statusRequests, 2);
+  t.mock.timers.tick(1999);
+  await flush();
+  assert.equal(statusRequests, 2, 'after the window, status waits the normal 2 s');
+  t.mock.timers.tick(1);
+  await flush();
+  assert.equal(statusRequests, 3);
+  stop();
+});

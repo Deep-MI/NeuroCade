@@ -10,10 +10,17 @@ export interface CasePollingOptions {
   fetchStatus: (caseId: string) => Promise<StatusResponse>;
   fetchLogs: (caseId: string, isCurrent: IsCurrentRequest) => Promise<void>;
   fetchOutputs: (caseId: string, isCurrent: IsCurrentRequest) => Promise<void>;
-  onRunChange: (status: string, runId?: string, errorMessage?: string | null, errorCode?: string | null) => void;
+  onRunChange: (
+    status: string, runId?: string, errorMessage?: string | null, errorCode?: string | null, workflowId?: string,
+  ) => void;
   onTerminalStatus?: (status: string, runId: string, workflowId?: string) => void;
   onError?: (error: unknown) => void;
+  /** Until this time (ms since epoch), poll every FAST_POLL_MS so a short command shows promptly. */
+  fastUntil?: number | null;
+  now?: () => number;
 }
+
+export const FAST_POLL_MS = 500;
 
 /** Each stream is serial; cleanup invalidates every in-flight response. */
 export function startCasePolling(options: CasePollingOptions, emitted: Set<string>): () => void {
@@ -21,10 +28,12 @@ export function startCasePolling(options: CasePollingOptions, emitted: Set<strin
   const timers = new Set<ReturnType<typeof setTimeout>>();
   const isCurrent = () => !disposed;
   const { activeCaseId: caseId } = options;
+  const now = options.now ?? Date.now;
+  const fast = () => options.fastUntil != null && now() < options.fastUntil;
   const repeat = (delay: number, work: () => Promise<void>) => {
     const schedule = () => {
       if (disposed) return;
-      const timer = setTimeout(() => { timers.delete(timer); void tick(); }, delay);
+      const timer = setTimeout(() => { timers.delete(timer); void tick(); }, fast() ? FAST_POLL_MS : delay);
       timers.add(timer);
     };
     const tick = async () => {
@@ -46,7 +55,7 @@ export function startCasePolling(options: CasePollingOptions, emitted: Set<strin
         emitted.add(key);
         options.onTerminalStatus?.(data.status, data.runId, data.workflowId);
       }
-      if (!disposed) options.onRunChange(data.status, data.runId, data.errorMessage, data.errorCode);
+      if (!disposed) options.onRunChange(data.status, data.runId, data.errorMessage, data.errorCode, data.workflowId);
     });
     if (options.isRunActive(options.runStatus)) {
       repeat(3000, () => options.fetchLogs(caseId, isCurrent));
