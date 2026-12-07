@@ -35,6 +35,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_QUEUE = "api"
 FASTSURFER_QUEUE = "fastsurfer"
+# Case terminal commands, kept apart so they cannot hold up analysis workflows.
+TERMINAL_QUEUE = "terminal"
 
 
 class JobState(str, Enum):
@@ -76,12 +78,8 @@ def _int_env(name: str, default: int) -> int:
 def _default_concurrency() -> dict[str, int]:
     api = _int_env("API_WORKER_CONCURRENCY", 2)
     fastsurfer = _int_env("FASTSURFER_CONCURRENCY", 1)
-    return {DEFAULT_QUEUE: api, FASTSURFER_QUEUE: fastsurfer, "pacs-import": 1}
-
-
-def queue_concurrency(queue: str) -> int:
-    """How many jobs ``queue`` runs at once under this process's configuration."""
-    return _default_concurrency().get(queue, _int_env("API_WORKER_CONCURRENCY", 2))
+    terminal = _int_env("TERMINAL_CONCURRENCY", 2)
+    return {DEFAULT_QUEUE: api, FASTSURFER_QUEUE: fastsurfer, TERMINAL_QUEUE: terminal, "pacs-import": 1}
 
 
 class JobManager:
@@ -118,12 +116,16 @@ class JobManager:
         with self._lock:
             self._durable_store = durable_store
 
+    def concurrency(self, queue: str) -> int:
+        """How many jobs ``queue`` runs at once."""
+        return self._concurrency.get(queue, self._default_concurrency)
+
     # -- submission --------------------------------------------------------
     def _executor_for(self, queue: str) -> ThreadPoolExecutor:
         with self._lock:
             executor = self._executors.get(queue)
             if executor is None:
-                workers = self._concurrency.get(queue, self._default_concurrency)
+                workers = self.concurrency(queue)
                 executor = ThreadPoolExecutor(max_workers=workers, thread_name_prefix=f"job-{queue}")
                 self._executors[queue] = executor
             return executor
@@ -353,3 +355,8 @@ class JobManager:
 
 
 job_manager = JobManager()
+
+
+def queue_concurrency(queue: str) -> int:
+    """How many jobs ``queue`` runs at once in this process's job manager."""
+    return job_manager.concurrency(queue)

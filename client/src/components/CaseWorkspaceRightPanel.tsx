@@ -25,7 +25,7 @@ interface CaseWorkspaceRightPanelProps {
   runStatus: string;
   terminalOutput: string;
   terminalStatusMessage: string | null;
-  onRunCommand: (imageId: string, command: string) => Promise<void>;
+  onRunCommand: (imageId: string, command: string, gpu: boolean) => Promise<void>;
   onStopCommand: () => void;
   isSubmittingCommand: boolean;
   isTerminalCommand: boolean;
@@ -79,6 +79,15 @@ export function CaseWorkspaceRightPanel(props: CaseWorkspaceRightPanelProps) {
             >
               {terminalImages.images.map((image) => <option key={image.id} value={image.id}>{imageLabel(image)}</option>)}
             </select>
+            <label className="terminal-gpu-toggle" title="Give commands a GPU, when this host has one">
+              <input
+                type="checkbox"
+                data-testid="terminal-gpu"
+                checked={terminalImages.gpu}
+                onChange={(event) => terminalImages.setGpu(event.target.checked)}
+              />
+              <span>GPU</span>
+            </label>
             <AnalysisStatusIndicator status={props.runStatus} />
           </>
         )}
@@ -111,7 +120,7 @@ export function CaseWorkspaceRightPanel(props: CaseWorkspaceRightPanelProps) {
             imageId={terminalImages.imageId}
             hasImages={terminalImages.images.length > 0}
             loadError={terminalImages.loadError}
-            onRun={props.onRunCommand}
+            onRun={(imageId, command) => props.onRunCommand(imageId, command, terminalImages.gpu)}
             onStop={props.onStopCommand}
           />
         </div>

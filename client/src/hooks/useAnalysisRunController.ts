@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react';
 import type { NavigateFunction } from 'react-router';
 
-import { isRunFailed, TERMINAL_RUN_TYPE } from '../constants';
+import { isRunActive, isRunFailed, TERMINAL_RUN_TYPE } from '../constants';
 import type { AnalysisRunParams, CaseSummary, ChatMessage } from '../types';
 import * as api from '../utils/api';
 import { caseViewerPath } from '../utils/caseRoutes';
@@ -141,11 +141,11 @@ export function useAnalysisRunController({
 
   // Errors are thrown back to the terminal's command line, which shows them
   // in place without replacing the previous output.
-  const runTerminalCommand = useCallback(async (imageId: string, command: string) => {
+  const runTerminalCommand = useCallback(async (imageId: string, command: string, gpu: boolean) => {
     if (!currentCaseId) throw new Error('Open a case first');
     setIsSubmittingCommand(true);
     try {
-      const data = await api.runTerminalCommand(currentCaseId, imageId, command);
+      const data = await api.runTerminalCommand(currentCaseId, imageId, command, gpu);
       setRunError(null);
       setRunErrorCode(null);
       setRunStatus(data.status);
@@ -157,6 +157,14 @@ export function useAnalysisRunController({
       setIsSubmittingCommand(false);
     }
   }, [currentCaseId, setLogs]);
+
+  // The fast window belongs to one command: it ends with that run or the case.
+  useEffect(() => {
+    if (fastPollUntil !== null && !isRunActive(runStatus)) setFastPollUntil(null);
+  }, [fastPollUntil, runStatus]);
+  useEffect(() => {
+    setFastPollUntil(null);
+  }, [currentCaseId]);
 
   useEffect(() => {
     if (!showConfirm || !initialWorkspaceId) return;

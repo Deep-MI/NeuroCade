@@ -13,33 +13,29 @@ from __future__ import annotations
 import shlex
 import subprocess
 from functools import lru_cache
-from uuid import uuid4
 
 from fastapi import HTTPException
 from neurocade_runtime_tools.bridge_client import RuntimeGpuUnavailableError, resolve_gpu_enabled
-from neurocade_runtime_tools.container_request import RuntimeBind
 from neurocade_runtime_tools.images import load_named_image_manifest
 from pydantic import ValidationError
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from api_service.cases.run_operations import queue_case_run
 from api_service.cases.serializers import serialize_run_summary
-from api_service.cases.service import ensure_case_not_active, raise_case_conflict, require_mutations_enabled
+from api_service.cases.service import ensure_case_not_active, require_mutations_enabled
 from api_service.helpers import get_case_for_user, log_event
+from api_service.jobs.manager import TERMINAL_QUEUE
 from api_service.policies import require_case_write
-from api_service.runtime import settings, workflow_runs
+from api_service.runtime import settings
 from api_service.runtime.run_admission import serialize_submission
 from api_service.runtime_tools.runtime_images import runtime_image_spec
 from api_service.runtime_tools.workflow_catalog import NeuroimagingWorkflow
-from api_service.runtime_tools.workflow_execution import prepare_workflow
-from api_service.schemas import RunSummary, TerminalCommandRequest, TerminalImage
+from api_service.schemas import TERMINAL_COMMAND_MAX_CHARS, RunSummary, TerminalCommandRequest, TerminalImage
 from backend_common.auth import AuthContext
-from backend_common.db import Run, RunStatus
-from backend_common.run_logs import initialize_run_logs
+from backend_common.run_statuses import TERMINAL_COMMAND_RUN_TYPE
 from backend_common.settings import ROOT_DIR
 
-TERMINAL_RUN_TYPE = "terminal_command"
-MAX_COMMAND_CHARS = 8000
+TERMINAL_RUN_TYPE = TERMINAL_COMMAND_RUN_TYPE
 # Shown in the audit log; the full command stays with the run.
 _AUDITED_COMMAND_CHARS = 500
 
@@ -84,7 +80,9 @@ def _check_syntax(command: str) -> None:
         raise HTTPException(status_code=422, detail=f"The command is not valid Bash: {detail}")
 
 
-def terminal_workflow(image: str, command: str) -> NeuroimagingWorkflow:
+def terminal_workflow(image: str, command: str, *, gpu: bool = False) -> NeuroimagingWorkflow:
+    # Checked here first so errors name the user's own lines; the workflow
+    # model checks the wrapped script again as it does for every workflow.
     _check_syntax(command)
     try:
         return NeuroimagingWorkflow.model_validate({
@@ -95,9 +93,12 @@ def terminal_workflow(image: str, command: str) -> NeuroimagingWorkflow:
             "script": terminal_script(command),
             "execution": {
                 "mode": "background",
-                "gpu": True,
+                "gpu": gpu,
                 "timeout_s": settings.terminal_command_timeout_s,
-                "queue": "api",
+                "queue": TERMINAL_QUEUE,
+                "memory_mb": settings.terminal_memory_mb,
+                "cpus": settings.terminal_cpus,
+                "pids": settings.terminal_pids_limit,
             },
             "ui": {"label": "Terminal"},
         })
@@ -121,68 +122,29 @@ def _start_terminal_command(
     command = request.command.strip("\n")
     if not command.strip():
         raise HTTPException(status_code=422, detail="Enter a command to run")
-    if len(command) > MAX_COMMAND_CHARS:
-        raise HTTPException(status_code=422, detail=f"Commands are limited to {MAX_COMMAND_CHARS} characters")
+    if len(command) > TERMINAL_COMMAND_MAX_CHARS:
+        raise HTTPException(status_code=422, detail=f"Commands are limited to {TERMINAL_COMMAND_MAX_CHARS} characters")
     case, workspace, role, case_dir = get_case_for_user(db, case_id, context.user.id)
     require_case_write(role, detail="Case not found")
     ensure_case_not_active(db, case)
-    workflow = terminal_workflow(_image_for(request.image_id), command)
+    workflow = terminal_workflow(_image_for(request.image_id), command, gpu=request.gpu)
     try:
         gpu_enabled = resolve_gpu_enabled(workflow.execution.gpu, image=runtime_image_spec(workflow.neurodesk_image))
     except RuntimeGpuUnavailableError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    case_dir = case_dir.resolve()
 
-    job_id = str(uuid4())
-    run = Run(
-        case_id=case.id,
-        workspace_id=workspace.id,
-        created_by_user_id=context.user.id,
-        status=RunStatus.queued,
-        run_type=TERMINAL_RUN_TYPE,
-        input_json={
-            "tool_id": TERMINAL_RUN_TYPE,
-            "command": command,
-            "image_id": request.image_id,
-            "input_files": [],
-            **workflow_runs.workflow_run_snapshot(workflow, gpu_enabled=gpu_enabled),
-        },
-        result_json={"status": "queued", "tool_id": TERMINAL_RUN_TYPE},
-        job_id=job_id,
+    run = queue_case_run(
+        db,
+        case=case,
+        workspace=workspace,
+        user_id=context.user.id,
+        workflow=workflow,
+        container_inputs=[],
+        case_dir=case_dir.resolve(),
+        gpu_enabled=gpu_enabled,
+        input_json={"tool_id": TERMINAL_RUN_TYPE, "command": command, "image_id": request.image_id, "input_files": []},
     )
-    db.add(run)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise_case_conflict(exc, "Case already has an active run")
-    db.refresh(run)
-
-    try:
-        prepare_workflow(
-            workflow.id,
-            [],
-            RuntimeBind(case_dir, "/case", "rw"),
-            workflow=workflow,
-            run_id=run.id,
-            gpu_enabled=gpu_enabled,
-            db=db,
-        )
-        initialize_run_logs(case_dir, run.id)
-        db.commit()
-        workflow_runs.submit_workflow_run(
-            run,
-            workflow,
-            [],
-            bind_host_path=case_dir,
-            bind_container_path="/case",
-            job_id=job_id,
-            gpu_enabled=gpu_enabled,
-        )
-    except Exception as exc:
-        workflow_runs.mark_workflow_run_failed(db, run.id, workflow.id, exc)
-        raise
-
+    # The full command stays with the run; the audit entry keeps its start.
     log_event(
         db,
         context,

@@ -20,6 +20,7 @@ from pydantic import ValidationError
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "api-service"))
 
+from api_service.jobs import job_manager  # noqa: E402
 from api_service.runtime_tools import workflow_execution as execution_module  # noqa: E402
 from api_service.runtime_tools.workflow_catalog import load_workflow_catalog  # noqa: E402
 
@@ -42,7 +43,7 @@ def test_auto_shares_cores_among_concurrent_runs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cores: int, concurrency: int, expected: str
 ) -> None:
     monkeypatch.setattr(execution_module.settings, "workflow_threads", "auto")
-    monkeypatch.setenv("FASTSURFER_CONCURRENCY", str(concurrency))
+    monkeypatch.setitem(job_manager._concurrency, "fastsurfer", concurrency)
 
     lines = execution_module._threads_prologue("fastsurfer")
 
@@ -51,8 +52,8 @@ def test_auto_shares_cores_among_concurrent_runs(
 
 def test_other_queues_share_by_their_own_concurrency(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(execution_module.settings, "workflow_threads", "auto")
-    monkeypatch.setenv("API_WORKER_CONCURRENCY", "4")
-    monkeypatch.setenv("FASTSURFER_CONCURRENCY", "1")
+    monkeypatch.setitem(job_manager._concurrency, "api", 4)
+    monkeypatch.setitem(job_manager._concurrency, "fastsurfer", 1)
 
     assert _threads_in_bash(execution_module._threads_prologue("api"), tmp_path, cores=16) == "4"
 
@@ -96,3 +97,9 @@ def test_every_fastsurfer_workflow_passes_the_thread_count() -> None:
     assert len(fastsurfer) == 3
     for workflow in fastsurfer:
         assert '--threads "${THREADS}"' in workflow.script, workflow.id
+
+
+def test_a_cpu_limit_sets_the_thread_count(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution_module.settings, "workflow_threads", "auto")
+    assert execution_module._threads_prologue("terminal", 2) == ["readonly THREADS=2"]
+    assert execution_module._threads_prologue("terminal", 0.5) == ["readonly THREADS=1"]

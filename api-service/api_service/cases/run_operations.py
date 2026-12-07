@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -25,11 +27,11 @@ from api_service.runtime import settings, workflow_runs
 from api_service.runtime.run_admission import serialize_submission
 from api_service.runtime_tools.errors import WorkflowInputError
 from api_service.runtime_tools.runtime_images import runtime_image_spec
-from api_service.runtime_tools.workflow_catalog import resolve_workflow
+from api_service.runtime_tools.workflow_catalog import NeuroimagingWorkflow, resolve_workflow
 from api_service.runtime_tools.workflow_execution import prepare_workflow
 from api_service.schemas import RunSummary, StartRunRequest
 from backend_common.auth import AuthContext
-from backend_common.db import Run, RunStatus
+from backend_common.db import Case, Run, RunStatus, Workspace
 from backend_common.run_logs import initialize_run_logs
 from backend_common.run_statuses import TERMINAL_RUN_STATUSES
 
@@ -62,6 +64,84 @@ async def start_neuroimaging_run(db: Session, context: AuthContext, *, request: 
     return _start_neuroimaging_run(db, context, request=request)
 
 
+def queue_case_run(
+    db: Session,
+    *,
+    case: Case,
+    workspace: Workspace,
+    user_id: str,
+    workflow: NeuroimagingWorkflow,
+    container_inputs: list[str],
+    case_dir: Path,
+    gpu_enabled: bool,
+    input_json: dict[str, Any],
+    linked_source_id: str | None = None,
+    linked_source_relative: str = ".",
+) -> Run:
+    """Persist a queued run for ``workflow`` and hand it to the worker.
+
+    The caller has checked access and that the case has no active run. The row
+    is committed first, so a second submission meets the active-run conflict.
+    A failure after that is recorded on the run before it is raised.
+    """
+    job_id = str(uuid4())
+    run = Run(
+        case_id=case.id,
+        workspace_id=workspace.id,
+        created_by_user_id=user_id,
+        status=RunStatus.queued,
+        run_type=workflow.id,
+        input_json={**input_json, **workflow_runs.workflow_run_snapshot(workflow, gpu_enabled=gpu_enabled)},
+        result_json={"status": "queued", "tool_id": workflow.id},
+        job_id=job_id,
+    )
+    db.add(run)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise_case_conflict(exc, "Case already has an active run")
+    db.refresh(run)
+
+    linked_bind = (
+        LinkedRuntimeBind(linked_source_id, linked_source_relative, "/linked-input", "ro") if linked_source_id else None
+    )
+    try:
+        prepare_workflow(
+            workflow.id,
+            container_inputs,
+            RuntimeBind(case_dir, "/case", "rw"),
+            workflow=workflow,
+            run_id=run.id,
+            gpu_enabled=gpu_enabled,
+            db=db,
+            linked_bind=linked_bind,
+        )
+        initialize_run_logs(case_dir, run.id)
+        # ``db.refresh(run)`` opened a read transaction. End that snapshot
+        # before durable submission writes through a separate SessionLocal;
+        # otherwise the later audit insert can fail to upgrade the stale
+        # SQLite snapshot with ``database is locked``.
+        db.commit()
+        workflow_runs.submit_workflow_run(
+            run,
+            workflow,
+            container_inputs,
+            bind_host_path=case_dir,
+            bind_container_path="/case",
+            job_id=job_id,
+            gpu_enabled=gpu_enabled,
+            linked_source_id=linked_source_id,
+            linked_source_relative=linked_source_relative,
+        )
+    except Exception as exc:
+        workflow_runs.mark_workflow_run_failed(db, run.id, workflow.id, exc)
+        if isinstance(exc, WorkflowInputError):
+            raise HTTPException(422, detail={"code": exc.code, "message": str(exc)}) from exc
+        raise
+    return run
+
+
 @serialize_submission
 def _start_neuroimaging_run(db: Session, context: AuthContext, *, request: StartRunRequest) -> RunSummary:
     """Create and submit a catalog-defined background workflow for a case."""
@@ -90,63 +170,23 @@ def _start_neuroimaging_run(db: Session, context: AuthContext, *, request: Start
     linked_source_id = resolved_inputs.linked_source_id
     linked_source_relative = resolved_inputs.linked_source_relative
 
-    job_id = str(uuid4())
-    run = Run(
-        case_id=case.id,
-        workspace_id=workspace.id,
-        created_by_user_id=context.user.id,
-        status=RunStatus.queued,
-        run_type=tool.id,
+    run = queue_case_run(
+        db,
+        case=case,
+        workspace=workspace,
+        user_id=context.user.id,
+        workflow=tool,
+        container_inputs=container_inputs,
+        case_dir=case_dir,
+        gpu_enabled=gpu_enabled,
         input_json={
             "tool_id": tool.id,
             "input_files": [item.model_dump() for item in request.input_files],
             "output_name_overrides": output_name_overrides,
-            **workflow_runs.workflow_run_snapshot(tool, gpu_enabled=gpu_enabled),
         },
-        result_json={"status": "queued", "tool_id": tool.id},
-        job_id=job_id,
+        linked_source_id=linked_source_id,
+        linked_source_relative=linked_source_relative,
     )
-    db.add(run)
-    try:
-        db.commit()
-    except IntegrityError as exc:
-        db.rollback()
-        raise_case_conflict(exc, "Case already has an active run")
-    db.refresh(run)
-
-    try:
-        prepare_workflow(
-            tool.id,
-            container_inputs,
-            RuntimeBind(case_dir, "/case", "rw"),
-            workflow=tool,
-            run_id=run.id,
-            gpu_enabled=gpu_enabled,
-            db=db,
-            linked_bind=(LinkedRuntimeBind(linked_source_id, linked_source_relative, "/linked-input", "ro") if linked_source_id else None),
-        )
-        initialize_run_logs(case_dir, run.id)
-        # ``db.refresh(run)`` opened a read transaction. End that snapshot
-        # before durable submission writes through a separate SessionLocal;
-        # otherwise the later audit insert can fail to upgrade the stale
-        # SQLite snapshot with ``database is locked``.
-        db.commit()
-        workflow_runs.submit_workflow_run(
-            run,
-            tool,
-            container_inputs,
-            bind_host_path=case_dir,
-            bind_container_path="/case",
-            job_id=job_id,
-            gpu_enabled=gpu_enabled,
-            linked_source_id=linked_source_id,
-            linked_source_relative=linked_source_relative,
-        )
-    except Exception as exc:
-        workflow_runs.mark_workflow_run_failed(db, run.id, tool.id, exc)
-        if isinstance(exc, WorkflowInputError):
-            raise HTTPException(422, detail={"code": exc.code, "message": str(exc)}) from exc
-        raise
 
     log_event(db, context, "run.started", case_id=case.id, details={"run_id": run.id, "tool_id": tool.id})
     db.commit()

@@ -144,6 +144,18 @@ class PreparedRunPaths:
     log_lines: tuple[str, ...]
 
 
+def _bounded_limit(value: Any, kind: type, low: float, high: float, label: str) -> Any:
+    """Validate an optional per-container resource limit from a request."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{label} must be a number")
+    converted = kind(value)
+    if not low <= converted <= high:
+        raise ValueError(f"{label} must be between {low} and {high}")
+    return converted
+
+
 class BridgeRuntime:
     """Validated process registry. It intentionally has no queue or persistence."""
 
@@ -413,6 +425,9 @@ class BridgeRuntime:
             synthetic_fixture=synthetic_fixture,
             workflow_test=workflow_test,
             run_id=run_id,
+            memory_mb=_bounded_limit(container.get("memory_mb"), int, 64, 4 * 1024 * 1024, "memory_mb"),
+            cpus=_bounded_limit(container.get("cpus"), float, 0.1, 1024, "cpus"),
+            pids_limit=_bounded_limit(container.get("pids_limit"), int, 16, 1_000_000, "pids_limit"),
         )
         from .execution import validate_synthetic_fixture
         validate_synthetic_fixture(request, self.data_root)

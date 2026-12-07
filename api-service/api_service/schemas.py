@@ -381,9 +381,14 @@ class WorkflowInputFile(BaseModel):
     path: str = Field(min_length=1, max_length=1024)
 
 
+TERMINAL_COMMAND_MAX_CHARS = 8000
+
+
 class TerminalCommandRequest(BaseModel):
     image_id: str = Field(min_length=1, max_length=128)
-    command: str = Field(max_length=16_000)
+    # Checked in the terminal operation, which can say what the limit is.
+    command: str = Field(max_length=4 * TERMINAL_COMMAND_MAX_CHARS)
+    gpu: bool = False
 
 
 class TerminalImage(BaseModel):

@@ -30,10 +30,11 @@ export function startCasePolling(options: CasePollingOptions, emitted: Set<strin
   const { activeCaseId: caseId } = options;
   const now = options.now ?? Date.now;
   const fast = () => options.fastUntil != null && now() < options.fastUntil;
-  const repeat = (delay: number, work: () => Promise<void>) => {
+  // Only status and output text speed up; the output re-index keeps its pace.
+  const repeat = (delay: number, work: () => Promise<void>, allowFast = true) => {
     const schedule = () => {
       if (disposed) return;
-      const timer = setTimeout(() => { timers.delete(timer); void tick(); }, fast() ? FAST_POLL_MS : delay);
+      const timer = setTimeout(() => { timers.delete(timer); void tick(); }, allowFast && fast() ? FAST_POLL_MS : delay);
       timers.add(timer);
     };
     const tick = async () => {
@@ -59,7 +60,7 @@ export function startCasePolling(options: CasePollingOptions, emitted: Set<strin
     });
     if (options.isRunActive(options.runStatus)) {
       repeat(3000, () => options.fetchLogs(caseId, isCurrent));
-      repeat(10000, () => options.fetchOutputs(caseId, isCurrent));
+      repeat(10000, () => options.fetchOutputs(caseId, isCurrent), false);
     }
   }
   return () => { disposed = true; timers.forEach(clearTimeout); timers.clear(); };

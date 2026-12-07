@@ -106,6 +106,11 @@ class WorkflowExecution(StrictWorkflowModel):
     gpu: bool = True
     timeout_s: float | None = Field(default=None, gt=0)
     queue: str = Field(default="api", pattern=_ID_PATTERN)
+    # Optional caps for the workflow's container. Applied by the Docker
+    # runtime; rootless Apptainer runs without them.
+    memory_mb: int | None = Field(default=None, ge=64)
+    cpus: float | None = Field(default=None, gt=0)
+    pids: int | None = Field(default=None, ge=16)
 
 
 class WorkflowReturn(StrictWorkflowModel):

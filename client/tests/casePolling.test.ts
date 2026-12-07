@@ -80,11 +80,13 @@ void test('polls quickly during the fast window after a command, then at the nor
   let clock = 0;
   let statusRequests = 0;
   let logRequests = 0;
+  let outputRequests = 0;
   const stop = startCasePolling(options({
     fastUntil: 1000,
     now: () => clock,
     fetchStatus: () => { statusRequests++; return Promise.resolve({ status: 'running', runId: 'run-A' }); },
     fetchLogs: () => { logRequests++; return Promise.resolve(); },
+    fetchOutputs: () => { outputRequests++; return Promise.resolve(); },
   }), new Set());
 
   t.mock.timers.tick(500);
@@ -102,5 +104,6 @@ void test('polls quickly during the fast window after a command, then at the nor
   t.mock.timers.tick(1);
   await flush();
   assert.equal(statusRequests, 3);
+  assert.equal(outputRequests, 0, 'the output re-index keeps its 10 s pace');
   stop();
 });

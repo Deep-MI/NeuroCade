@@ -155,3 +155,33 @@ def test_the_wrapped_command_behaves_like_an_interactive_shell() -> None:
         "",
         "[exit 3]",
     ]
+
+
+def test_a_terminal_command_does_not_change_the_case_analysis_status(terminal_case) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from api_service.cases.queries import list_visible_cases
+
+    db, context, case, _submitted = terminal_case
+    started = datetime.now(UTC)
+    db.add(Run(case_id=case.id, workspace_id=case.workspace_id, created_by_user_id=context.user.id,
+               status=RunStatus.completed, run_type="fastsurfer_full", created_at=started))
+    db.add(Run(case_id=case.id, workspace_id=case.workspace_id, created_by_user_id=context.user.id,
+               status=RunStatus.failed, run_type="terminal_command", created_at=started + timedelta(minutes=1)))
+    db.commit()
+
+    summary = next(item for item in list_visible_cases(db, context) if item.id == case.id)
+
+    assert summary.latest_run_status == "completed"
+
+
+def test_commands_use_their_own_queue_with_caps_and_no_gpu_unless_asked(terminal_case) -> None:
+    db, context, case, submitted = terminal_case
+
+    _run(db, context, case.id, "ls")
+    execution = submitted[0]["workflow"].execution
+
+    assert execution.queue == "terminal"
+    assert execution.gpu is False
+    assert (execution.memory_mb, execution.cpus, execution.pids) == (8192, 2, 512)
+    assert terminal_module.terminal_workflow("vnmd/dcm2niix_v1.0.20240202:20260512", "ls", gpu=True).execution.gpu

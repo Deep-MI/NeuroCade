@@ -86,6 +86,13 @@ def build_docker_argv(
         argv.extend(["--pids-limit", "256", "--cpus", "2", "--memory", "8g", "--memory-swap", "8g"])
     elif request.isolated:
         argv.extend(["--pids-limit", "64", "--memory", "512m", "--memory-swap", "512m"])
+    else:
+        if request.memory_mb is not None:
+            argv.extend(["--memory", f"{request.memory_mb}m", "--memory-swap", f"{request.memory_mb}m"])
+        if request.cpus is not None:
+            argv.extend(["--cpus", f"{request.cpus:g}"])
+        if request.pids_limit is not None:
+            argv.extend(["--pids-limit", str(request.pids_limit)])
     for path in request.scratch_paths:
         # Docker Desktop reports bind roots as root-owned even when the macOS
         # source belongs to the caller. A private tmpfs gives tools an honest,

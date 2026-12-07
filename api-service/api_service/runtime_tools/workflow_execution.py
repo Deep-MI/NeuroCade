@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 import shutil
 from dataclasses import dataclass
@@ -32,8 +33,8 @@ from api_service.runtime_tools.workflow_outputs import (
     write_output_baseline,
 )
 from backend_common.db import Case, run_with_sqlite_lock_retry
-
 from backend_common.run_logs import open_contained_log
+
 
 def warm_workflow_gpu_capabilities() -> dict[str, bool]:
     """Warm cached CUDA probes for configured GPU-capable Run Analysis images."""
@@ -194,16 +195,19 @@ def _readonly_array(name: str, values: tuple[str, ...] | list[str]) -> str:
     return f"readonly -a {name}=({rendered})"
 
 
-def _threads_prologue(queue: str) -> list[str]:
+def _threads_prologue(queue: str, cpu_limit: float | None = None) -> list[str]:
     """Define ``THREADS``, the CPU threads one run of this workflow may use.
 
     Tools such as FastSurfer default to a single thread. ``auto`` divides the
     cores the tool container sees among the runs its queue executes at once,
-    so parallel runs on a shared server do not compete for the same cores.
+    so parallel runs on a shared server do not compete for the same cores. A
+    container with a CPU limit gets that many threads instead.
     """
     configured = settings.workflow_threads
     if configured != "auto":
         return [f"readonly THREADS={int(configured)}"]
+    if cpu_limit is not None:
+        return [f"readonly THREADS={max(1, math.ceil(cpu_limit))}"]
     share = queue_concurrency(queue)
     return [
         "_neurocade_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)",
@@ -224,7 +228,7 @@ def workflow_script(prepared: PreparedWorkflow) -> str:
         f"readonly RUN_DIR={shlex.quote(prepared.container_run_dir)}",
         f"readonly CASE_ROOT={shlex.quote(prepared.container_root)}",
         f"readonly DEVICE={'cuda' if prepared.gpu_enabled else 'cpu'}",
-        *_threads_prologue(tool.execution.queue),
+        *_threads_prologue(tool.execution.queue, tool.execution.cpus),
         'mkdir -p "${RUN_DIR}"',
     ]
     if prepared.host_output_root is not None:
@@ -362,6 +366,9 @@ def execute_prepared_workflow(
         disable_network=True,
         gpu=prepared.gpu_enabled,
         run_id=prepared.run_id,
+        memory_mb=prepared.tool.execution.memory_mb,
+        cpus=prepared.tool.execution.cpus,
+        pids_limit=prepared.tool.execution.pids,
     )
     request = RuntimeExecutionRequest(
         cwd=prepared.host_root,

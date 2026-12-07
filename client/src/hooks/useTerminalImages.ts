@@ -4,18 +4,19 @@ import type { TerminalImage } from '../types';
 import * as api from '../utils/api';
 
 const IMAGE_STORAGE_KEY = 'neurocade.terminal.image';
+const GPU_STORAGE_KEY = 'neurocade.terminal.gpu';
 
-function storedImageId(): string | null {
+function stored(key: string): string | null {
   try {
-    return window.localStorage.getItem(IMAGE_STORAGE_KEY);
+    return window.localStorage.getItem(key);
   } catch {
     return null;
   }
 }
 
-function storeImageId(imageId: string): void {
+function store(key: string, value: string): void {
   try {
-    window.localStorage.setItem(IMAGE_STORAGE_KEY, imageId);
+    window.localStorage.setItem(key, value);
   } catch {
     // Remembering the choice is a convenience only.
   }
@@ -26,6 +27,8 @@ export function useTerminalImages(enabled: boolean) {
   const [images, setImages] = useState<TerminalImage[]>([]);
   const [imageId, setImageIdState] = useState('');
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Commands run without a GPU unless asked, so short commands never wait on one.
+  const [gpu, setGpuState] = useState(() => stored(GPU_STORAGE_KEY) === 'true');
 
   useEffect(() => {
     if (!enabled || images.length > 0) return;
@@ -34,7 +37,7 @@ export function useTerminalImages(enabled: boolean) {
       .then((available) => {
         if (cancelled) return;
         setImages(available);
-        const remembered = storedImageId();
+        const remembered = stored(IMAGE_STORAGE_KEY);
         setImageIdState(available.some((image) => image.id === remembered) ? remembered ?? '' : available[0]?.id ?? '');
       })
       .catch((error: unknown) => {
@@ -47,8 +50,13 @@ export function useTerminalImages(enabled: boolean) {
 
   const setImageId = (next: string) => {
     setImageIdState(next);
-    storeImageId(next);
+    store(IMAGE_STORAGE_KEY, next);
   };
 
-  return { images, imageId, setImageId, loadError };
+  const setGpu = (next: boolean) => {
+    setGpuState(next);
+    store(GPU_STORAGE_KEY, String(next));
+  };
+
+  return { images, imageId, setImageId, gpu, setGpu, loadError };
 }

@@ -2789,6 +2789,17 @@ input[type="range"]::-moz-focus-outer {
   font-size: var(--nc-fs-xs);
 }
 
+.terminal-gpu-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--nc-fs-2xs);
+  font-weight: 400;
+  color: var(--nc-tx-dim);
+  cursor: pointer;
+}
+
 .terminal-image-select {
   max-width: 55%;
   min-width: 0;

@@ -324,11 +324,11 @@ export async function fetchTerminalImages(): Promise<TerminalImage[]> {
   return data.images;
 }
 
-export async function runTerminalCommand(caseId: string, imageId: string, command: string): Promise<RunResult> {
+export async function runTerminalCommand(caseId: string, imageId: string, command: string, gpu = false): Promise<RunResult> {
   const data = await appJson<{ id: string; case_id: string; status: string; workspace_id: string }>(
     `/cases/${encodeURIComponent(caseId)}/terminal`,
     'Failed to run the command',
-    jsonRequest({ image_id: imageId, command }, { method: 'POST' }),
+    jsonRequest({ image_id: imageId, command, gpu }, { method: 'POST' }),
   );
   return { run_id: data.id, case_id: data.case_id, status: data.status, workspace_id: data.workspace_id };
 }

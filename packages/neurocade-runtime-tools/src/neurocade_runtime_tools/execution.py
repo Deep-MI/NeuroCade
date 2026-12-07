@@ -94,6 +94,11 @@ class RuntimeContainerRunRequest:
     synthetic_fixture: bool = False
     workflow_test: bool = False
     run_id: str | None = None
+    # Optional caps for one container (Docker only; rootless Apptainer cannot
+    # rely on cgroup delegation, so it runs without them).
+    memory_mb: int | None = None
+    cpus: float | None = None
+    pids_limit: int | None = None
 
 
 def validate_synthetic_fixture(request: RuntimeContainerRunRequest, data_root: Path) -> None:
@@ -206,6 +211,9 @@ def runtime_container_run_payload(request: RuntimeContainerRunRequest | None) ->
         "synthetic_fixture": request.synthetic_fixture,
         "workflow_test": request.workflow_test,
         "run_id": request.run_id,
+        "memory_mb": request.memory_mb,
+        "cpus": request.cpus,
+        "pids_limit": request.pids_limit,
     }
 
 

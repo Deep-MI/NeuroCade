@@ -52,6 +52,10 @@ class Settings(BaseSettings):
     workflow_threads: str = Field(default="auto", alias="WORKFLOW_THREADS")
     # Longest a command typed into a case terminal may run.
     terminal_command_timeout_s: float = Field(default=3600, gt=0, alias="TERMINAL_COMMAND_TIMEOUT_SECONDS")
+    # Caps for one terminal command's container (Docker runtime).
+    terminal_memory_mb: int = Field(default=8192, ge=64, alias="TERMINAL_MEMORY_MB")
+    terminal_cpus: float = Field(default=2, gt=0, alias="TERMINAL_CPUS")
+    terminal_pids_limit: int = Field(default=512, ge=16, alias="TERMINAL_PIDS_LIMIT")
 
     @field_validator("workflow_threads", mode="before")
     @classmethod
