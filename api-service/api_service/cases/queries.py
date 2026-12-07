@@ -16,6 +16,7 @@ from backend_common.auth import AuthContext
 from backend_common.case_storage import resolve_case_storage
 from backend_common.db import Artifact, AssistantScope, AssistantThread, Case, Run, Workspace, WorkspaceMembership
 from backend_common.run_logs import render_run_logs
+from backend_common.run_statuses import TERMINAL_COMMAND_RUN_TYPE
 
 
 def list_visible_cases(
@@ -71,7 +72,7 @@ def list_visible_cases(
                 )
                 .label("position"),
             )
-            .filter(Run.case_id.in_(case_ids))
+            .filter(Run.case_id.in_(case_ids), Run.run_type != TERMINAL_COMMAND_RUN_TYPE)
             .subquery()
         )
         for run in (

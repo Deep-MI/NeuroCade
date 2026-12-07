@@ -21,7 +21,7 @@ from api_service.runtime_tools.workflow_catalog import (
 from backend_common.artifact_classification import classify_artifact
 from backend_common.artifact_upsert import insert_artifact_if_missing
 from backend_common.db import Artifact, Case, Run, RunStatus
-from backend_common.run_statuses import ACTIVE_RUN_STATUSES
+from backend_common.run_statuses import ACTIVE_RUN_STATUSES, TERMINAL_COMMAND_RUN_TYPE
 from backend_common.settings import Settings
 
 OutputState = Literal["created", "modified", "preexisting", "missing"]
@@ -279,7 +279,12 @@ def _result_output_states(run: Run) -> dict[str, OutputState]:
 
 def index_latest_case_workflow_outputs(db: Session, settings: Settings, case: Case) -> list[Artifact]:
     """Index files produced so far by the latest catalog-defined case run."""
-    run = db.query(Run).filter(Run.case_id == case.id).order_by(Run.created_at.desc(), Run.id.desc()).first()
+    run = (
+        db.query(Run)
+        .filter(Run.case_id == case.id, Run.run_type != TERMINAL_COMMAND_RUN_TYPE)
+        .order_by(Run.created_at.desc(), Run.id.desc())
+        .first()
+    )
     if run is None:
         return index_case_catalog_outputs(db, settings, case)
     try:
