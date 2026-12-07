@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+from contextlib import suppress
 from pathlib import Path
 
 # Tool output is terminal output: it carries colour codes, cursor movement, and
@@ -29,6 +31,20 @@ def initialize_run_logs(case_dir: Path, run_id: str) -> tuple[Path, Path]:
     stdout_path.touch()
     stderr_path.touch()
     return stdout_path, stderr_path
+
+
+def _refresh_run_dir(run_dir: Path) -> None:
+    """Make a log appended by another process readable to its current end.
+
+    The bridge appends run logs on the host. With Docker Desktop on macOS the
+    application container reads them through a shared-folder mount that can
+    keep serving a file's earlier size: reads stop at that size, so a running
+    workflow's output appears frozen, sometimes for hours. Listing the file's
+    directory makes the mount look the file up again. On native Linux mounts
+    this is only a cheap directory read.
+    """
+    with suppress(OSError):
+        os.listdir(run_dir)
 
 
 def _read_log_lines(path: Path) -> list[str]:
@@ -63,9 +79,25 @@ def _sanitize(value: str) -> str:
     return _RESIDUAL_CONTROL.sub("", value)
 
 
+# PyTorch prints this for every batch on CPUs without NNPACK support (all
+# Apple Silicon and many servers) and then falls back to its normal kernels.
+# It is harmless, and FastSurfer's CPU runs would otherwise be mostly this line.
+# tqdm writes its progress bar without a newline, so the warning can share a
+# line with progress that must stay visible.
+_NNPACK_WARNING = re.compile(r"\[W\d{4} [\d:.]+ NNPACK\.cpp:\d+\] Could not initialize NNPACK! Reason: [^\r\n]*")
+
+
+def _drop_nnpack_warnings(line: str) -> str:
+    if "NNPACK" not in line:
+        return line
+    cleaned = _NNPACK_WARNING.sub("", line)
+    return cleaned if cleaned.endswith("\n") else cleaned + "\n"
+
+
 def render_run_logs(case_dir: Path, run_id: str, *, max_lines: int = 1000) -> str:
     """Render one run's stdout and stderr for terminal display."""
     stdout_path, stderr_path = run_log_paths(case_dir, run_id)
+    _refresh_run_dir(stdout_path.parent)
     combined = _read_log_lines(stdout_path)
     stderr_lines = _read_log_lines(stderr_path)
     if stderr_lines:
@@ -76,6 +108,9 @@ def render_run_logs(case_dir: Path, run_id: str, *, max_lines: int = 1000) -> st
         if "WARNING: Found" in line and "files in subject directory" in line:
             continue
         if "Potentially Overwriting:" in line:
+            continue
+        line = _drop_nnpack_warnings(line)
+        if not line.strip():
             continue
         if "\r" not in line:
             processed.append(_sanitize(line))
@@ -97,6 +132,7 @@ def read_run_log_page(root: Path, run_id: str, *, stream: str = "stdout", offset
     resolved = path.resolve()
     if not resolved.is_relative_to(root.resolve()):
         raise ValueError("Run log escapes the authorized root")
+    _refresh_run_dir(resolved.parent)
     try:
         with resolved.open("rb") as handle:
             handle.seek(offset)

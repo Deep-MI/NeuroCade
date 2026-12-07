@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from backend_common.run_logs import initialize_run_logs, render_run_logs
+import pytest
+
+from backend_common import run_logs
+from backend_common.run_logs import initialize_run_logs, read_run_log_page, render_run_logs
 
 RUN_ID = "0f1c9d3a-0000-4000-8000-00000000abcd"
 
@@ -106,3 +109,58 @@ def test_case_logs_identify_the_run_that_produced_the_transcript(monkeypatch, tm
                                "created_at": "2026-09-22T00:00:00+00:00"}
     monkeypatch.setattr(queries, "latest_case_run", lambda *_args: None)
     assert queries.get_case_logs_for_user(cast(Any, None), context, case_id="case") == {"logs": "", "run": None}
+
+
+def test_logs_are_read_after_listing_their_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shared-folder mount can serve a stale file size until the folder is listed."""
+    _write_run(tmp_path, stdout="segmentation 90/320\n")
+    run_dir = tmp_path / "scripts" / "runs" / RUN_ID
+    events: list[str] = []
+    real_listdir = run_logs.os.listdir
+
+    def listdir(path):  # noqa: ANN001, ANN202
+        events.append(f"list {Path(path).name}")
+        return real_listdir(path)
+
+    monkeypatch.setattr(run_logs.os, "listdir", listdir)
+    real_read = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda self: events.append(f"read {self.name}") or real_read(self))
+
+    assert "90/320" in render_run_logs(tmp_path, RUN_ID)
+    assert events[:2] == [f"list {run_dir.name}", "read stdout.log"]
+
+    events.clear()
+    assert read_run_log_page(tmp_path, RUN_ID)["text"] == "segmentation 90/320\n"
+    assert events == [f"list {run_dir.name}"]
+
+
+def test_an_unreadable_run_folder_does_not_fail_the_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _write_run(tmp_path, stdout="done\n")
+
+    def refuse(_path):  # noqa: ANN001, ANN202
+        raise PermissionError("listing not allowed")
+
+    monkeypatch.setattr(run_logs.os, "listdir", refuse)
+    assert render_run_logs(tmp_path, RUN_ID) == "done\n"
+
+
+def test_nnpack_warnings_are_dropped_but_progress_stays(tmp_path: Path) -> None:
+    warning = "[W1207 14:06:02.267581697 NNPACK.cpp:57] Could not initialize NNPACK! Reason: Unsupported hardware."
+    _write_run(
+        tmp_path,
+        stderr=(
+            f"{warning}\n"
+            f"\r 39%|###       | 125/320 [18:10<28:29,  8.77s/batch]{warning}\n"
+            f"{warning}\n"
+            "Axial inference finished\n"
+        ),
+    )
+
+    rendered = render_run_logs(tmp_path, RUN_ID)
+
+    assert "NNPACK" not in rendered
+    assert rendered.splitlines() == [
+        "--- STDERR ---",
+        "39%|###       | 125/320 [18:10<28:29,  8.77s/batch]",
+        "Axial inference finished",
+    ]
