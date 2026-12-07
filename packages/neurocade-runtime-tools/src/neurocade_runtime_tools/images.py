@@ -171,6 +171,42 @@ def resolve_docker_image_platform(reference: str) -> tuple[str, set[str], str]:
     )
 
 
+# Registry answers to "which platforms does this image offer", kept for the
+# bridge's lifetime. Asking takes seconds per run; the answer rarely changes.
+_platform_resolutions: dict[str, tuple[str, set[str], str]] = {}
+
+
+def clear_platform_resolutions() -> None:
+    """Forget remembered registry platform answers (tests, or a forced recheck)."""
+    with _locks_guard:
+        _platform_resolutions.clear()
+
+
+def _remembered_platform_resolution(reference: str) -> tuple[str, set[str], str]:
+    with _locks_guard:
+        remembered = _platform_resolutions.get(reference)
+    if remembered is not None:
+        return remembered
+    resolved = resolve_docker_image_platform(reference)
+    with _locks_guard:
+        _platform_resolutions[reference] = resolved
+    return resolved
+
+
+def _local_docker_platform(reference: str) -> str | None:
+    """The platform of a locally stored image, or None when it is not stored."""
+    present = run_managed_command(
+        ["docker", "image", "inspect", "--format", "{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}", reference],
+        capture_output=True,
+    )
+    platform = present.stdout.strip() if present.returncode == 0 else ""
+    return platform or None
+
+
+def _is_native(platform: str, host_platform: str) -> bool:
+    return platform == host_platform or platform.startswith(host_platform + "/")
+
+
 def _storage_preflight() -> dict[str, object]:
     """Return host storage headroom without deleting any Docker data."""
     free = shutil.disk_usage(Path.home()).free
@@ -741,6 +777,14 @@ def prepare_image(
         tracker = _DockerPullProgress(spec.oci_reference, progress_observer, metadata={"host_platform": host_platform})
         tracker.publish(phase="waiting")
         with _image_lock(f"docker:{spec.docker_reference}"):
+            local_platform = _local_docker_platform(spec.docker_reference)
+            # A stored image built for this host is already the best choice, so
+            # the registry is not asked at all.
+            if local_platform is not None and _is_native(local_platform, host_platform):
+                _DockerPullProgress(
+                    spec.oci_reference, progress_observer, metadata={"host_platform": host_platform, "platform": local_platform}
+                ).publish(phase="ready", progress=1.0, cached=True)
+                return PreparedImage(spec.docker_reference, local_platform)
             if progress_observer is not None:
                 progress_observer({
                     "kind": "image",
@@ -748,24 +792,25 @@ def prepare_image(
                     "phase": "resolving_platform",
                     "host_platform": host_platform,
                 })
-            resolved_platform, supported_platforms, pull_reference = resolve_docker_image_platform(spec.docker_reference)
+            try:
+                resolved_platform, supported_platforms, pull_reference = _remembered_platform_resolution(
+                    spec.docker_reference
+                )
+            except RuntimeError:
+                # The registry is unreachable or unclear, but a stored copy
+                # that ran before (the amd64 fallback) still runs.
+                if local_platform not in {"linux/amd64"}:
+                    raise
+                _DockerPullProgress(
+                    spec.oci_reference, progress_observer, metadata={"host_platform": host_platform, "platform": local_platform}
+                ).publish(phase="ready", progress=1.0, cached=True)
+                return PreparedImage(spec.docker_reference, local_platform)
             metadata: dict[str, object] = {
                 "host_platform": host_platform,
                 "platform": resolved_platform,
                 "supported_platforms": sorted(supported_platforms),
             }
-            present = run_managed_command(
-                [
-                    "docker",
-                    "image",
-                    "inspect",
-                    "--format",
-                    "{{.Os}}/{{.Architecture}}{{if .Variant}}/{{.Variant}}{{end}}",
-                    spec.docker_reference,
-                ],
-                capture_output=True,
-            )
-            if present.returncode != 0 or present.stdout.strip() != resolved_platform:
+            if local_platform != resolved_platform:
                 preflight = {**_storage_preflight(), **metadata}
                 # Docker can suppress all byte updates when pulling an index with
                 # attestations. Fetch the selected manifest first, then register the

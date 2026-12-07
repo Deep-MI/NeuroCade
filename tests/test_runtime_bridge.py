@@ -41,6 +41,7 @@ from neurocade_runtime_tools.images import (
     _progress_frames,
     _pull_docker_image,
     _storage_preflight,
+    clear_platform_resolutions,
     download_verified_file,
     load_named_image_manifest,
     prepare_image,
@@ -512,24 +513,32 @@ def test_configured_docker_platform_rejects_invalid_value(monkeypatch: pytest.Mo
         configured_docker_platform()
 
 
+@pytest.fixture(autouse=True)
+def _forget_registry_platforms():
+    clear_platform_resolutions()
+    yield
+    clear_platform_resolutions()
+
+
 def test_prepare_image_uses_native_platform_for_pull_and_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     captured: dict[str, object] = {}
     monkeypatch.setenv("NEUROCADE_DOCKER_PLATFORM", "linux/amd64")
-    results = iter([
-        SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"manifests": [
-                {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
-                {"platform": {"os": "linux", "architecture": "amd64"}},
-            ]}),
-            stderr="",
-        ),
-        SimpleNamespace(returncode=1, stdout="", stderr=""),
-    ])
+    manifest = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"manifests": [
+            {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            {"platform": {"os": "linux", "architecture": "amd64"}},
+        ]}),
+        stderr="",
+    )
+    absent = SimpleNamespace(returncode=1, stdout="", stderr="")
     monkeypatch.setattr("neurocade_runtime_tools.images.detected_docker_host_platform", lambda: "linux/arm64")
-    monkeypatch.setattr("neurocade_runtime_tools.images.run_managed_command", lambda *_args, **_kwargs: next(results))
+    monkeypatch.setattr(
+        "neurocade_runtime_tools.images.run_managed_command",
+        lambda args, **_kwargs: manifest if args[:3] == ["docker", "manifest", "inspect"] else absent,
+    )
     monkeypatch.setattr("neurocade_runtime_tools.images._storage_preflight", lambda: {})
 
     def fake_pull(reference: str, **kwargs) -> None:  # noqa: ANN003
