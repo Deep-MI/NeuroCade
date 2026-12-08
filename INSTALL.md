@@ -132,19 +132,25 @@ workflows are running). "Hide This Icon" removes only the icon; the next
 start shows it again. `./scripts/run.sh stop` removes it as well, and a
 foreground `start` removes it when you stop it with Ctrl-C.
 
-The icon uses the client's Electron binary, the same one the desktop launcher
-uses. If it has not been downloaded yet, the icon is skipped; running
+On Linux the icon is a small Python process from the bridge environment
+(`.runtime/bridge-venv/bin/neurocade-tray`). It talks to the desktop panel over
+D-Bus using the StatusNotifierItem protocol and needs neither GTK, an
+AppIndicator library nor Electron. Ubuntu's default desktop shows it through
+its built-in AppIndicator extension; KDE Plasma, XFCE and Cinnamon show it
+natively. GNOME without that extension cannot display it. While workflows are
+running, "Stop NeuroCade…" opens a submenu that asks for confirmation.
+
+On macOS, and on Linux desktops without StatusNotifierItem support, the icon
+uses the client's Electron binary, the same one the desktop launcher uses. If
+it has not been downloaded yet, the icon is skipped; running
 `./scripts/desktop/run.sh` once downloads it, as does
 `npm --prefix client ci && npm --prefix client exec install-electron`.
 
 Set `NEUROCADE_TRAY=false` in `.env`, or pass `--no-tray`, to turn the icon off;
 `NEUROCADE_TRAY=true` reports why it could not be shown. It is never shown over
 SSH, without a display, or for the desktop window launcher, whose window
-already shows that NeuroCade is running.
-
-Ubuntu's default desktop shows the icon through its built-in AppIndicator
-extension. Desktops without StatusNotifierItem support, such as GNOME without
-that extension, do not display it.
+already shows that NeuroCade is running. The icon's output goes to
+`.runtime/tray.log`.
 
 ## Updates
 
