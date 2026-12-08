@@ -88,6 +88,9 @@ Configuration is written atomically and its original copy is preserved in
 
 Failed or interrupted release downloads never become accepted archives. Rerun
 the same command after resolving connectivity, permissions, or disk issues.
+An interrupted Apptainer SIF download continues from the bytes already received
+when you rerun the installer; if the resumed file fails its checksum, the
+download restarts once from the beginning.
 An interrupted first installation resumes its extracted version, preserving data;
 it does not enter the transactional upgrade path until setup has completed.
 A checksum mismatch stops installation; retry from the official release rather

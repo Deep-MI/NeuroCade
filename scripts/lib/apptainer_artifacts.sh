@@ -23,37 +23,41 @@ download_release_file() {
 # Python downloader, only attempts that receive nothing count toward the limit
 # of 4, so a slow but moving download is not abandoned.
 download_verified_release_file() {
-  local url="$1" target="$2" expected_digest="$3" temporary status before after resumed restarted=0 failures=0
-  local -a output=(--silent --show-error)
+  local url="$1" target="$2" expected_digest="$3" temporary status before after restarted=0 failures=0
+  local -a output=(--silent --show-error) resume=(--continue-at -)
   [[ -t 2 ]] && output=(--progress-bar)
   temporary="${target}.download"
   mkdir -p "$(dirname "$target")"
   while (( failures < 4 )); do
     before=0
     [[ -f "$temporary" ]] && before=$(wc -c <"$temporary" | tr -d ' ')
-    resumed=0
-    (( before > 0 )) && resumed=1
     status=0
-    curl -fL --connect-timeout 15 --speed-limit 1 --speed-time 60 --continue-at - \
+    curl -fL --connect-timeout 15 --speed-limit 1 --speed-time 60 ${resume[@]+"${resume[@]}"} \
       "${output[@]}" "$url" -o "$temporary" || status=$?
-    if [[ -s "$temporary" ]] && verify_release_file "$temporary" "$expected_digest"; then
+    # Only a finished transfer is worth hashing; curl also exits 0 when a
+    # resumed file was already complete (HTTP 416).
+    if (( status == 0 )) && verify_release_file "$temporary" "$expected_digest"; then
       mv "$temporary" "$target"
       return 0
     fi
-    # 33: the server cannot continue a range; 0: the file is complete but
-    # differs, so the bytes it continued were not this asset's. Start over once.
-    if [[ $status -eq 33 || $status -eq 0 ]]; then
+    # 0: the file is complete but differs, so the bytes it continued were not
+    # this asset's; 33: the server cannot continue a range. Start over once.
+    if (( status == 0 || status == 33 )); then
       rm -f "$temporary"
-      if [[ $status -eq 0 && ( $resumed -eq 0 || $restarted -eq 1 ) ]]; then
+      if (( status == 0 && (before == 0 || restarted == 1) )); then
         echo "Checksum verification failed for ${url##*/}." >&2
         return 1
       fi
+      # A second refusal to continue: this server or proxy ignores ranges, so
+      # download whole files from now on and count every failed attempt.
+      (( status == 33 && restarted == 1 )) && resume=()
       restarted=1
       continue
     fi
     after=0
     [[ -f "$temporary" ]] && after=$(wc -c <"$temporary" | tr -d ' ')
-    if (( after > before )); then failures=0; else failures=$((failures + 1)); fi
+    if (( ${#resume[@]} > 0 && after > before )); then failures=0; else failures=$((failures + 1)); fi
+    (( ${#resume[@]} > 0 )) || rm -f "$temporary"
     (( failures < 4 )) && sleep $((2 * (failures > 0 ? failures : 1)))
   done
   [[ -s "$temporary" ]] && echo "Download of ${url##*/} was interrupted; rerun to continue it." >&2

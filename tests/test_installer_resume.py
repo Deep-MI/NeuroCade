@@ -150,3 +150,24 @@ def test_attempts_that_make_progress_do_not_count_against_the_limit(tmp_path: Pa
     assert result.returncode == 0, result.stderr
     assert target.read_bytes() == PAYLOAD
     assert offsets == [5000 * n for n in range(7)]
+
+
+def test_proxy_that_ignores_ranges_and_drops_connections_gives_up(tmp_path: Path) -> None:
+    """Resuming keeps failing with 33, so whole downloads are counted until the limit."""
+    plan = ["drop:1000", "norange", "drop:1000", "norange"] + ["drop:1000"] * 20
+
+    result, target, offsets = _download(tmp_path, plan)
+
+    assert result.returncode == 1
+    # Two resume refusals, then four whole-file attempts that each fail.
+    assert offsets == [0, 1000, 0, 1000, 0, 0, 0, 0]
+    assert not target.exists()
+    assert not target.with_name("app.sif.download").exists()
+
+
+def test_proxy_that_ignores_ranges_still_completes_a_whole_download(tmp_path: Path) -> None:
+    result, target, offsets = _download(tmp_path, ["drop:1000", "norange", "drop:1000", "norange", "drop:1000", "full"])
+
+    assert result.returncode == 0, result.stderr
+    assert target.read_bytes() == PAYLOAD
+    assert offsets == [0, 1000, 0, 1000, 0, 0]
