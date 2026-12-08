@@ -30,12 +30,15 @@ export function useTerminalImages(enabled: boolean) {
   // Commands run without a GPU unless asked, so short commands never wait on one.
   const [gpu, setGpuState] = useState(() => stored(GPU_STORAGE_KEY) === 'true');
 
+  // Fetch each time the terminal becomes enabled, so a failed or stale list
+  // recovers without a page reload.
   useEffect(() => {
-    if (!enabled || images.length > 0) return;
+    if (!enabled) return;
     let cancelled = false;
     api.fetchTerminalImages()
       .then((available) => {
         if (cancelled) return;
+        setLoadError(null);
         setImages(available);
         const remembered = stored(IMAGE_STORAGE_KEY);
         setImageIdState(available.some((image) => image.id === remembered) ? remembered ?? '' : available[0]?.id ?? '');
@@ -46,7 +49,7 @@ export function useTerminalImages(enabled: boolean) {
     return () => {
       cancelled = true;
     };
-  }, [enabled, images.length]);
+  }, [enabled]);
 
   const setImageId = (next: string) => {
     setImageIdState(next);

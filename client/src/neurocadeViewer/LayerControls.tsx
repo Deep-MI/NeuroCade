@@ -178,7 +178,8 @@ export const DrawingLabelControl = React.memo(function DrawingLabelControl({
   // Typing only edits the text, so multi-digit numbers and whole names can be
   // entered. The label is applied on Enter, on leaving the field, or when a
   // suggestion is picked; one missing from the colour table is reported, since
-  // it would paint nothing visible.
+  // it would paint nothing visible, and text matching several names asks for
+  // more. Empty text reverts to the current label.
   const commit = (text: string) => {
     const resolved = resolveDrawingLabel(text, labels, tableName);
     if (resolved === null) {

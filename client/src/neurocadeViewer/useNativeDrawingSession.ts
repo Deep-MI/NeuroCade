@@ -324,6 +324,20 @@ export function useNativeDrawingSession({
     if (drawingSessionRef.current.active) closeNativeDrawing(true);
   }, [caseId, closeNativeDrawing]);
 
+  // Reloading or closing the tab would drop unsaved strokes; let the browser ask.
+  // Case switches and in-app navigation are not covered here.
+  const hasUnsavedStrokes = unsavedStrokes > 0;
+  useEffect(() => {
+    if (!hasUnsavedStrokes) return;
+    const warnBeforeUnload = (event: BeforeUnloadEvent) => {
+      event.preventDefault();
+      // Older browsers only prompt when returnValue is set.
+      event.returnValue = '';
+    };
+    window.addEventListener('beforeunload', warnBeforeUnload);
+    return () => window.removeEventListener('beforeunload', warnBeforeUnload);
+  }, [hasUnsavedStrokes]);
+
   useEffect(() => () => {
     closeDrawing();
     registeredInstanceRef.current = null;

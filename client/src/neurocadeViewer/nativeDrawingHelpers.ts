@@ -105,7 +105,8 @@ export interface DrawingLabelChoice {
 /**
  * Resolve what was typed into the label field: a number, "number · name", or
  * a label name (exact, else the only name starting with the text). Only
- * labels in the current colour table can be painted visibly.
+ * labels in the current colour table can be painted visibly. Text that starts
+ * several names asks for more; empty text resolves to nothing (null).
  */
 export function resolveDrawingLabel(
   text: string,
@@ -125,7 +126,9 @@ export function resolveDrawingLabel(
   if (exact) return { value: exact.value };
   const prefixed = labels.filter((label) => label.name.toLowerCase().startsWith(lowered));
   if (prefixed.length === 1) return { value: prefixed[0].value };
-  return prefixed.length > 1 ? null : { error: `No label named "${trimmed}" in the ${tableName} colour table.` };
+  if (prefixed.length === 0) return { error: `No label named "${trimmed}" in the ${tableName} colour table.` };
+  const shown = prefixed.slice(0, 2).map((label) => label.name).join(', ');
+  return { error: `Matches ${prefixed.length} labels (${shown}${prefixed.length > 2 ? ', …' : ''}); type more.` };
 }
 
 /** Confirmation text before unsaved strokes are discarded. */

@@ -407,6 +407,18 @@ export function NiivuePane({
     }
   }, []);
 
+  // NiiVue paints the first brush dab on the canvas's own pointerdown, before
+  // the browser moves focus. Blurring a field outside the pane here (React's
+  // capture listener on the root runs before the canvas's target-phase
+  // listener) lets it commit first, e.g. a typed drawing label sets
+  // nv.drawPenValue synchronously in its blur handler.
+  const commitFocusedFieldBeforePointer = useCallback((event: React.PointerEvent<HTMLDivElement>) => {
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && active !== document.body && !event.currentTarget.contains(active)) {
+      active.blur();
+    }
+  }, []);
+
   const orientationLabels = plane ? PLANE_ORIENTATION_LABELS[sliceType] : null;
 
   return (
@@ -417,6 +429,7 @@ export function NiivuePane({
       aria-label="MRI viewer — use arrow keys to navigate slices"
       onKeyDownCapture={handleKeyDown}
       onPointerMove={handlePointerMove}
+      onPointerDownCapture={commitFocusedFieldBeforePointer}
       onMouseDownCapture={captureWindowingGestureStart}
       onMouseUpCapture={emitWindowingGestureChanges}
       onMouseLeave={emitWindowingGestureChanges}

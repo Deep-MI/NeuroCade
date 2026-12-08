@@ -86,7 +86,9 @@ void test('typed labels must exist in the colour table', () => {
   ];
   assert.deepEqual(resolveDrawingLabel('right', freesurfer, 'FreeSurfer'), { value: 41 });
   assert.deepEqual(resolveDrawingLabel('left-cerebral-cortex', freesurfer, 'FreeSurfer'), { value: 3 });
-  assert.equal(resolveDrawingLabel('left', freesurfer, 'FreeSurfer'), null, 'ambiguous text waits for more typing');
+  assert.deepEqual(resolveDrawingLabel('left', freesurfer, 'FreeSurfer'), {
+    error: 'Matches 2 labels (Left-Cerebral-White-Matter, Left-Cerebral-Cortex); type more.',
+  });
 });
 
 void test('discarding unsaved strokes asks with a count and the file name', () => {
