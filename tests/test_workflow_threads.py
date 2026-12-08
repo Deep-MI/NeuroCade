@@ -60,7 +60,7 @@ def test_other_queues_share_by_their_own_concurrency(monkeypatch: pytest.MonkeyP
 
 def test_a_fixed_setting_is_used_as_is(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(execution_module.settings, "workflow_threads", "6")
-    assert execution_module._threads_prologue("fastsurfer") == ["readonly THREADS=6"]
+    assert execution_module._threads_prologue("fastsurfer") == ["THREADS=6"]
 
 
 @pytest.mark.parametrize(("value", "expected"), [("auto", "auto"), (" AUTO ", "auto"), ("", "auto"), ("8", "8")])
@@ -68,7 +68,7 @@ def test_setting_accepts_auto_or_a_positive_number(value: str, expected: str) ->
     assert Settings(WORKFLOW_THREADS=value).workflow_threads == expected
 
 
-@pytest.mark.parametrize("value", ["0", "-2", "many", "1.5"])
+@pytest.mark.parametrize("value", ["0", "-2", "many", "1.5", "\u0663", "\u00b2"])
 def test_setting_rejects_other_values(value: str) -> None:
     with pytest.raises(ValidationError, match="WORKFLOW_THREADS"):
         Settings(WORKFLOW_THREADS=value)
@@ -88,7 +88,7 @@ def test_generated_script_defines_threads_before_the_tool_runs(tmp_path: Path) -
 
     script = execution_module.workflow_script(prepared)
 
-    assert script.index("readonly THREADS=") < script.index("/fastsurfer/run_fastsurfer.sh")
+    assert script.index("THREADS=") < script.index("/fastsurfer/run_fastsurfer.sh")
 
 
 def test_every_fastsurfer_workflow_passes_the_thread_count() -> None:
@@ -101,5 +101,30 @@ def test_every_fastsurfer_workflow_passes_the_thread_count() -> None:
 
 def test_a_cpu_limit_sets_the_thread_count(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(execution_module.settings, "workflow_threads", "auto")
-    assert execution_module._threads_prologue("terminal", 2) == ["readonly THREADS=2"]
-    assert execution_module._threads_prologue("terminal", 0.5) == ["readonly THREADS=1"]
+    assert execution_module._threads_prologue("terminal", 2) == ["THREADS=2"]
+    assert execution_module._threads_prologue("terminal", 0.5) == ["THREADS=1"]
+
+
+def test_a_fixed_setting_never_exceeds_the_cpu_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(execution_module.settings, "workflow_threads", "8")
+    assert execution_module._threads_prologue("terminal", 2) == ["THREADS=2"]
+    assert execution_module._threads_prologue("terminal", 1.5) == ["THREADS=2"]
+    assert execution_module._threads_prologue("terminal", 0.5) == ["THREADS=1"]
+    assert execution_module._threads_prologue("terminal", 16) == ["THREADS=8"]
+
+
+@pytest.mark.parametrize(("configured", "cpu_limit"), [("auto", None), ("auto", 2.0), ("4", None)])
+def test_scripts_that_assign_threads_still_run(
+    monkeypatch: pytest.MonkeyPatch, configured: str, cpu_limit: float | None
+) -> None:
+    """Workflow scripts written before ${THREADS} existed may set it themselves."""
+    monkeypatch.setattr(execution_module.settings, "workflow_threads", configured)
+    lines = execution_module._threads_prologue("fastsurfer", cpu_limit)
+    script = "\n".join([*lines, "THREADS=8", 'printf "%s" "$THREADS"'])
+
+    result = subprocess.run(
+        ["bash", "-euo", "pipefail", "-c", script], text=True, capture_output=True, check=False
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "8"

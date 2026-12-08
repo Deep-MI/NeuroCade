@@ -201,17 +201,23 @@ def _threads_prologue(queue: str, cpu_limit: float | None = None) -> list[str]:
     Tools such as FastSurfer default to a single thread. ``auto`` divides the
     cores the tool container sees among the runs its queue executes at once,
     so parallel runs on a shared server do not compete for the same cores. A
-    container with a CPU limit gets that many threads instead.
+    container with a CPU limit gets that many threads instead, and a fixed
+    setting never exceeds that limit.
+
+    ``THREADS`` is a plain variable, not readonly, so existing scripts that
+    assign their own ``THREADS`` keep working under ``set -e``.
     """
     configured = settings.workflow_threads
+    cap = max(1, math.ceil(cpu_limit)) if cpu_limit is not None else None
     if configured != "auto":
-        return [f"readonly THREADS={int(configured)}"]
-    if cpu_limit is not None:
-        return [f"readonly THREADS={max(1, math.ceil(cpu_limit))}"]
+        threads = int(configured)
+        return [f"THREADS={threads if cap is None else min(threads, cap)}"]
+    if cap is not None:
+        return [f"THREADS={cap}"]
     share = queue_concurrency(queue)
     return [
         "_neurocade_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)",
-        f"readonly THREADS=$(( _neurocade_cores / {share} > 0 ? _neurocade_cores / {share} : 1 ))",
+        f"THREADS=$(( _neurocade_cores / {share} > 0 ? _neurocade_cores / {share} : 1 ))",
         "unset _neurocade_cores",
     ]
 

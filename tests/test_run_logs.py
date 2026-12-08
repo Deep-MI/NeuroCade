@@ -7,6 +7,8 @@ here or it reaches the reader as unexplained noise.
 
 from __future__ import annotations
 
+import os
+import shutil
 from pathlib import Path
 
 import pytest
@@ -185,8 +187,8 @@ def test_a_log_replaced_by_a_link_outside_the_case_is_not_read(tmp_path: Path) -
 
     assert "hunter2" not in rendered
     assert "visible error" in rendered
-    with pytest.raises(ValueError, match="escapes the authorized root"):
-        read_run_log_page(case_dir, RUN_ID, stream="stdout")
+    page = read_run_log_page(case_dir, RUN_ID, stream="stdout")
+    assert page["available"] is False and page["text"] == ""
 
 
 def test_a_run_folder_replaced_by_a_link_to_another_case_is_not_read(tmp_path: Path) -> None:
@@ -201,7 +203,8 @@ def test_a_run_folder_replaced_by_a_link_to_another_case_is_not_read(tmp_path: P
     assert render_run_logs(case_dir, RUN_ID) == ""
 
 
-def test_links_that_stay_inside_the_case_still_read(tmp_path: Path) -> None:
+def test_links_are_refused_even_inside_the_case(tmp_path: Path) -> None:
+    """The bridge writes logs as regular files; any link is someone else's doing."""
     case_dir = tmp_path / "case"
     stdout_path, _ = initialize_run_logs(case_dir, RUN_ID)
     kept = case_dir / "kept.log"
@@ -209,4 +212,94 @@ def test_links_that_stay_inside_the_case_still_read(tmp_path: Path) -> None:
     stdout_path.unlink()
     stdout_path.symlink_to(kept)
 
-    assert render_run_logs(case_dir, RUN_ID) == "inside the case\n"
+    assert render_run_logs(case_dir, RUN_ID) == ""
+
+
+@pytest.mark.parametrize("swapped", ["scripts", "scripts/runs", f"scripts/runs/{RUN_ID}"])
+def test_a_linked_folder_on_the_way_to_the_log_is_never_followed(tmp_path: Path, swapped: str) -> None:
+    """Each folder is opened without following links, so a swap at any level is refused."""
+    other_case = tmp_path / "other-case"
+    other_stdout, _ = initialize_run_logs(other_case, RUN_ID)
+    other_stdout.write_text("someone else's output\n", encoding="utf-8")
+    case_dir = tmp_path / "case"
+    initialize_run_logs(case_dir, RUN_ID)
+    link = case_dir / swapped
+    target = other_case / swapped
+    shutil.rmtree(case_dir / "scripts")
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(target, target_is_directory=True)
+    assert run_logs.open_contained_log(case_dir / "scripts" / "runs" / RUN_ID / "stdout.log", case_dir) is None
+    assert read_run_log_page(case_dir, RUN_ID)["available"] is False
+    assert render_run_logs(case_dir, RUN_ID) == ""
+
+
+def test_a_run_folder_swapped_for_a_link_during_the_open_is_refused(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The swap can land between any check and the open; the open itself must refuse it."""
+    other_case = tmp_path / "other-case"
+    other_stdout, _ = initialize_run_logs(other_case, RUN_ID)
+    other_stdout.write_text("someone else's output\n", encoding="utf-8")
+    case_dir = tmp_path / "case"
+    stdout_path, _ = initialize_run_logs(case_dir, RUN_ID)
+    stdout_path.write_text("own output\n", encoding="utf-8")
+    run_dir = stdout_path.parent
+    real_open = os.open
+    swapped: list[bool] = []
+
+    def open_after_swap(path, flags, *args, **kwargs):  # noqa: ANN001, ANN002, ANN003, ANN202
+        if not swapped:
+            swapped.append(True)
+            shutil.rmtree(run_dir)
+            run_dir.symlink_to(other_stdout.parent, target_is_directory=True)
+        return real_open(path, flags, *args, **kwargs)
+
+    monkeypatch.setattr(run_logs.os, "open", open_after_swap)
+
+    assert run_logs.open_contained_log(stdout_path, case_dir) is None
+    assert swapped
+
+
+def test_a_fifo_in_place_of_the_log_does_not_block(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case"
+    stdout_path, _ = initialize_run_logs(case_dir, RUN_ID)
+    stdout_path.unlink()
+    os.mkfifo(stdout_path)
+
+    assert read_run_log_page(case_dir, RUN_ID)["available"] is False
+
+
+def test_logs_are_read_through_an_unresolved_case_path(tmp_path: Path) -> None:
+    real = tmp_path / "real-case"
+    _write_run(real, stdout="hello\n")
+    alias = tmp_path / "alias"
+    alias.symlink_to(real, target_is_directory=True)
+
+    assert render_run_logs(alias, RUN_ID) == "hello\n"
+    assert read_run_log_page(real.resolve(), RUN_ID)["text"] == "hello\n"
+
+
+@pytest.mark.parametrize("planted", ["scripts", "scripts/runs", f"scripts/runs/{RUN_ID}"])
+def test_initializing_logs_refuses_a_planted_link(tmp_path: Path, planted: str) -> None:
+    """A later run must not write its logs through a link into another case."""
+    other = tmp_path / "other-case" / planted
+    other.mkdir(parents=True)
+    case_dir = tmp_path / "case"
+    link = case_dir / planted
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(other, target_is_directory=True)
+
+    with pytest.raises(run_logs.UnsafeRunLogPathError):
+        initialize_run_logs(case_dir, RUN_ID)
+    assert not any(path.is_file() for path in (tmp_path / "other-case").rglob("*"))
+
+
+def test_initializing_logs_refuses_a_planted_log_link(tmp_path: Path) -> None:
+    case_dir = tmp_path / "case"
+    stdout_path, _ = initialize_run_logs(case_dir, RUN_ID)
+    stdout_path.unlink()
+    stdout_path.symlink_to(tmp_path / "elsewhere.log")
+
+    with pytest.raises(run_logs.UnsafeRunLogPathError):
+        initialize_run_logs(case_dir, RUN_ID)
+    assert not (tmp_path / "elsewhere.log").exists()

@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import sys
 import threading
 from pathlib import Path
@@ -308,7 +309,8 @@ def test_verified_download_does_not_retry_tls_failure(monkeypatch: pytest.Monkey
     def fail(*_args, **_kwargs):  # noqa: ANN202
         nonlocal calls
         calls += 1
-        raise requests.exceptions.SSLError("certificate verification failed")
+        verification = ssl.SSLCertVerificationError(1, "certificate verify failed")
+        raise requests.exceptions.SSLError(verification) from verification
 
     monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", fail)
     monkeypatch.setattr("neurocade_runtime_tools.downloads.time.sleep", lambda *_args: pytest.fail("retried TLS failure"))

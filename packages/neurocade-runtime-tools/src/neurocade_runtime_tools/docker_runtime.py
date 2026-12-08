@@ -37,6 +37,23 @@ def detected_docker_host_platform() -> str:
     return f"linux/{architecture}"
 
 
+_MINIMUM_CPUS = 0.1
+
+
+def _cpus_flag(cpus: float) -> str:
+    """Render ``--cpus``, capped at the CPUs of this host.
+
+    dockerd rejects a ``--cpus`` value above its own CPU count, so a default
+    such as two CPUs would make every run fail on a one-CPU host. The bridge
+    runs on the Docker host, whose CPU count is used as the cap; an unknown
+    count leaves the value unchanged.
+    """
+    available = os.cpu_count()
+    if available is not None:
+        cpus = min(cpus, float(available))
+    return f"{max(_MINIMUM_CPUS, cpus):g}"
+
+
 def build_docker_argv(
     request: RuntimeContainerRunRequest,
     *,
@@ -83,14 +100,14 @@ def build_docker_argv(
     if request.gpu_enabled:
         argv.extend(["--gpus", "all"])
     if request.workflow_test:
-        argv.extend(["--pids-limit", "256", "--cpus", "2", "--memory", "8g", "--memory-swap", "8g"])
+        argv.extend(["--pids-limit", "256", "--cpus", _cpus_flag(2), "--memory", "8g", "--memory-swap", "8g"])
     elif request.isolated:
         argv.extend(["--pids-limit", "64", "--memory", "512m", "--memory-swap", "512m"])
     else:
         if request.memory_mb is not None:
             argv.extend(["--memory", f"{request.memory_mb}m", "--memory-swap", f"{request.memory_mb}m"])
         if request.cpus is not None:
-            argv.extend(["--cpus", f"{request.cpus:g}"])
+            argv.extend(["--cpus", _cpus_flag(request.cpus)])
         if request.pids_limit is not None:
             argv.extend(["--pids-limit", str(request.pids_limit)])
     for path in request.scratch_paths:

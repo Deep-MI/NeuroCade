@@ -16,6 +16,7 @@ import yaml
 from neurocade_runtime_tools.images import is_version_scoped_neurodesk_image, load_named_image_manifest
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
+from backend_common.run_statuses import TERMINAL_COMMAND_RUN_TYPE
 from backend_common.settings import ROOT_DIR
 
 WORKFLOW_CATALOG_PATH = ROOT_DIR / "config" / "neuroimaging_tools.yaml"
@@ -27,6 +28,10 @@ _RUNTIME_VARIABLE_PATTERN = re.compile(r"\$\{([A-Z][A-Z0-9_]*)(?:\[(\d+)\])?\}")
 _VALID_RETURN_FIELDS = ("return_code", "stdout", "stderr", "outputs")
 _USER_CATALOG_DIRECTORY = ".user-tool-configs"
 _USER_CATALOG_LOCK = threading.Lock()
+# Run types the application gives a fixed meaning. Terminal command runs are
+# excluded from case analysis status and output indexing, so a workflow with
+# that id would hide its own runs.
+RESERVED_WORKFLOW_IDS = frozenset({TERMINAL_COMMAND_RUN_TYPE})
 
 
 class StrictWorkflowModel(BaseModel):
@@ -109,7 +114,8 @@ class WorkflowExecution(StrictWorkflowModel):
     # Optional caps for the workflow's container. Applied by the Docker
     # runtime; rootless Apptainer runs without them.
     memory_mb: int | None = Field(default=None, ge=64)
-    cpus: float | None = Field(default=None, gt=0)
+    # Same bounds as the bridge, so a bad value fails at catalog load.
+    cpus: float | None = Field(default=None, ge=0.1, le=1024)
     pids: int | None = Field(default=None, ge=16)
 
 
@@ -395,8 +401,12 @@ def load_user_workflow_catalog(settings: Any, user_id: str) -> WorkflowCatalog:
 
 
 def _merge_workflow_catalogs(base: WorkflowCatalog, overlay: WorkflowCatalog) -> WorkflowCatalog:
-    """Apply private definitions over built-ins while preserving catalog order."""
-    overrides = {tool.id: tool for tool in overlay.tools}
+    """Apply private definitions over built-ins while preserving catalog order.
+
+    A private workflow with a reserved id (written before the id was reserved)
+    is left out rather than merged.
+    """
+    overrides = {tool.id: tool for tool in overlay.tools if tool.id not in RESERVED_WORKFLOW_IDS}
     merged = [overrides.pop(tool.id, tool) for tool in base.tools]
     merged.extend(overrides.values())
     return WorkflowCatalog(version=base.version, tools=merged)
@@ -442,6 +452,8 @@ def _atomic_write_catalog(path: Path, catalog: WorkflowCatalog) -> None:
 def upsert_user_workflow(settings: Any, user_id: str, definition: dict[str, Any]) -> NeuroimagingWorkflow:
     """Create or replace one workflow in a user's overlay and reload it immediately."""
     tool = NeuroimagingWorkflow.model_validate(definition)
+    if tool.id in RESERVED_WORKFLOW_IDS:
+        raise ValueError(f"Workflow id {tool.id!r} is reserved; choose another id.")
     path = user_workflow_catalog_path(settings, user_id)
     with _USER_CATALOG_LOCK:
         overlay = load_user_workflow_catalog(settings, user_id)

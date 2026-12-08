@@ -54,14 +54,14 @@ class Settings(BaseSettings):
     terminal_command_timeout_s: float = Field(default=3600, gt=0, alias="TERMINAL_COMMAND_TIMEOUT_SECONDS")
     # Caps for one terminal command's container (Docker runtime).
     terminal_memory_mb: int = Field(default=8192, ge=64, alias="TERMINAL_MEMORY_MB")
-    terminal_cpus: float = Field(default=2, gt=0, alias="TERMINAL_CPUS")
+    terminal_cpus: float = Field(default=2, ge=0.1, le=1024, alias="TERMINAL_CPUS")
     terminal_pids_limit: int = Field(default=512, ge=16, alias="TERMINAL_PIDS_LIMIT")
 
     @field_validator("workflow_threads", mode="before")
     @classmethod
     def _validate_workflow_threads(cls, value: object) -> str:
         text = str(value if value is not None else "auto").strip().lower() or "auto"
-        if text != "auto" and not (text.isdigit() and int(text) > 0):
+        if text != "auto" and not (text.isascii() and text.isdigit() and int(text) > 0):
             raise ValueError("WORKFLOW_THREADS must be auto or a positive whole number")
         return text
 

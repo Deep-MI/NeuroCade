@@ -236,6 +236,16 @@ def _resolved_path(value: Path | str | None) -> Path | None:
     return Path(value).expanduser().resolve()
 
 
+def _open_log_for_writing(path: Path):
+    """Truncate and open a run log, refusing a symbolic link in its place.
+
+    Logs live in the case, which the command itself can write to; a link
+    swapped in for the log must not redirect this write to another file.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    return os.fdopen(descriptor, "w", encoding="utf-8")
+
+
 def _assert_contained(path: Path, root: Path, *, label: str) -> None:
     try:
         path.relative_to(root)
@@ -398,7 +408,7 @@ def execute_local_runtime_request(request: RuntimeExecutionRequest) -> RuntimeEx
             stdout_path = _resolved_path(request.stdout_path)
             assert stdout_path is not None
             stdout_path.parent.mkdir(parents=True, exist_ok=True)
-            stdout_handle = stdout_path.open("w", encoding="utf-8")
+            stdout_handle = _open_log_for_writing(stdout_path)
             if request.log_lines:
                 stdout_handle.write("".join(line if line.endswith("\n") else f"{line}\n" for line in request.log_lines))
                 stdout_handle.flush()
@@ -407,7 +417,7 @@ def execute_local_runtime_request(request: RuntimeExecutionRequest) -> RuntimeEx
             stderr_path = _resolved_path(request.stderr_path)
             assert stderr_path is not None
             stderr_path.parent.mkdir(parents=True, exist_ok=True)
-            stderr_handle = stderr_path.open("w", encoding="utf-8")
+            stderr_handle = _open_log_for_writing(stderr_path)
             stderr_target = stderr_handle
 
         process = subprocess.Popen(

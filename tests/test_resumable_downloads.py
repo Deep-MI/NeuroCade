@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
+import os
+import ssl
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
 import pytest
 import requests
+import urllib3
 from neurocade_runtime_tools.bridge_cli import _CliImageProgress
 from neurocade_runtime_tools.downloads import _TransferRate, download_verified_file
 from neurocade_runtime_tools.pull_progress import _ApptainerPullProgress, _DockerPullProgress, _pull_apptainer_image
@@ -349,3 +353,112 @@ def test_apptainer_pull_failure_keeps_the_diagnostic(monkeypatch: pytest.MonkeyP
         )
     assert updates[0] == {"phase": "downloading"}
     assert updates[-1]["current_bytes"] == 1024**2
+
+
+class _FailingWrites:
+    """A partial file whose writes fail with ``code`` once ``allowed`` writes succeed."""
+
+    def __init__(self, handle: Any, code: int, allowed: int) -> None:
+        self._handle = handle
+        self._code = code
+        self._allowed = allowed
+
+    def __enter__(self) -> _FailingWrites:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self._handle.close()
+
+    def write(self, data: bytes) -> int:
+        if self._allowed <= 0:
+            raise OSError(self._code, os.strerror(self._code))
+        self._allowed -= 1
+        return self._handle.write(data)
+
+
+@pytest.mark.parametrize(
+    ("code", "kept"),
+    [(errno.ENOSPC, False), (errno.EDQUOT, False), (errno.EIO, True)],
+)
+def test_a_full_disk_removes_the_verified_partial(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sleeps: list[float], code: int, kept: bool
+) -> None:
+    """A kept multi-GB partial would leave the disk full; other write errors keep it."""
+    _serve(monkeypatch, _FakeServer())
+    target = tmp_path / "tool.sif"
+    partial = target.with_suffix(".sif.partial")
+    real_open = Path.open
+
+    def open_partial(self: Path, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        handle = real_open(self, mode, *args, **kwargs)
+        return _FailingWrites(handle, code, allowed=1) if self == partial else handle
+
+    monkeypatch.setattr(Path, "open", open_partial)
+
+    with pytest.raises(OSError) as error:
+        download_verified_file(URL, target, expected_sha256=_checksum())
+
+    assert error.value.errno == code
+    assert partial.exists() is kept
+    assert not target.exists()
+
+
+class _TlsFailingServer(_FakeServer):
+    """Fail the first request with ``error``, then serve normally."""
+
+    def __init__(self, error: Exception, *, mid_body: bool) -> None:
+        super().__init__()
+        self.error = error
+        self.mid_body = mid_body
+
+    def get(self, url: str, *, headers: dict[str, str] | None = None, **kwargs: Any) -> _FakeResponse:
+        response = super().get(url, headers=headers, **kwargs)
+        if len(self.range_headers) > 1:
+            return response
+        if not self.mid_body:
+            raise self.error
+        error = self.error
+        body = response._body
+
+        def iter_content(_size: int) -> Iterator[bytes]:
+            yield body[:CHUNK]
+            raise error
+
+        response.iter_content = iter_content  # type: ignore[method-assign]
+        return response
+
+
+def test_a_tls_record_cut_off_mid_body_is_resumed(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sleeps: list[float]
+) -> None:
+    """urllib3 reports a TLS EOF or bad record during the body as SSLError."""
+    cut_off = requests.exceptions.SSLError(urllib3.exceptions.SSLError(ssl.SSLEOFError(8, "EOF occurred in violation of protocol")))
+    server = _TlsFailingServer(cut_off, mid_body=True)
+    _serve(monkeypatch, server)
+    target = tmp_path / "tool.sif"
+
+    download_verified_file(URL, target, expected_sha256=_checksum())
+
+    assert target.read_bytes() == PAYLOAD
+    assert server.range_headers == [None, f"bytes={CHUNK}-"]
+
+
+def test_a_certificate_that_fails_verification_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, sleeps: list[float]
+) -> None:
+    verification = ssl.SSLCertVerificationError(1, "certificate verify failed: self-signed certificate")
+    try:
+        try:
+            raise urllib3.exceptions.SSLError(verification) from verification
+        except urllib3.exceptions.SSLError as reason:
+            raise urllib3.exceptions.MaxRetryError(None, URL, reason) from reason  # type: ignore[arg-type]
+    except urllib3.exceptions.MaxRetryError as wrapped:
+        certificate_error = requests.exceptions.SSLError(wrapped)
+    server = _TlsFailingServer(certificate_error, mid_body=False)
+    _serve(monkeypatch, server)
+
+    with pytest.raises(requests.exceptions.SSLError):
+        download_verified_file(URL, tmp_path / "tool.sif", expected_sha256=_checksum())
+
+    assert len(server.range_headers) == 1
+    assert sleeps == []

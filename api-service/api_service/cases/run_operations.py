@@ -32,7 +32,7 @@ from api_service.runtime_tools.workflow_execution import prepare_workflow
 from api_service.schemas import RunSummary, StartRunRequest
 from backend_common.auth import AuthContext
 from backend_common.db import Case, Run, RunStatus, Workspace
-from backend_common.run_logs import initialize_run_logs
+from backend_common.run_logs import UnsafeRunLogPathError, initialize_run_logs
 from backend_common.run_statuses import TERMINAL_RUN_STATUSES
 
 
@@ -138,6 +138,8 @@ def queue_case_run(
         workflow_runs.mark_workflow_run_failed(db, run.id, workflow.id, exc)
         if isinstance(exc, WorkflowInputError):
             raise HTTPException(422, detail={"code": exc.code, "message": str(exc)}) from exc
+        if isinstance(exc, UnsafeRunLogPathError):
+            raise HTTPException(409, detail=f"Cannot create run logs: {exc}") from exc
         raise
     return run
 

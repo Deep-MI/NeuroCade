@@ -7,10 +7,12 @@ accepted. Progress reports carry the recent transfer speed and time left.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import math
 import os
 import re
+import ssl
 import time
 from collections import deque
 from collections.abc import Callable
@@ -34,6 +36,10 @@ _RATE_WINDOW_SECONDS = 10.0
 
 
 _RATE_MINIMUM_SPAN_SECONDS = 1.0
+
+
+# A partial file kept after these errors would keep the disk full.
+_DISK_FULL_ERRNOS = frozenset(code for code in (errno.ENOSPC, getattr(errno, "EDQUOT", None)) if code is not None)
 
 
 _CONTENT_RANGE = re.compile(r"^bytes\s+(?P<start>[0-9]+)-[0-9]+/(?P<total>[0-9]+|\*)$", re.IGNORECASE)
@@ -132,12 +138,33 @@ def _download_file_once(
                         })
 
 
+def _certificate_error_in_chain(exc: BaseException) -> bool:
+    """Return whether ``exc`` was caused by a TLS certificate verification failure.
+
+    requests and urllib3 wrap the original error in their own exceptions,
+    keeping it as an argument, a ``reason`` or the exception's cause.
+    """
+    pending: list[object] = [exc]
+    seen: set[int] = set()
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, BaseException) or id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        pending.extend((current.__cause__, current.__context__, getattr(current, "reason", None), *current.args))
+    return False
+
+
 def _retryable_download_error(exc: requests.RequestException) -> bool:
     status = exc.response.status_code if exc.response is not None else None
     if status is not None:
         return status in _TRANSIENT_DOWNLOAD_STATUSES
     if isinstance(exc, requests.exceptions.SSLError):
-        return False
+        # A TLS record cut off mid-body also surfaces as SSLError and is worth
+        # resuming; a certificate that fails verification never gets better.
+        return not _certificate_error_in_chain(exc)
     # A connection dropped mid-body surfaces as ChunkedEncodingError.
     return isinstance(exc, (requests.ConnectionError, requests.Timeout, requests.exceptions.ChunkedEncodingError))
 
@@ -159,8 +186,9 @@ def download_verified_file(
 
     Interrupted transfers continue from the bytes already received, using an
     HTTP range request. With an expected checksum the partial file is also kept
-    when the download fails or is canceled, so a later call continues it; the
-    checksum still decides whether the assembled file is accepted. Without a
+    when the download fails or is canceled, so a later call continues it,
+    except when the disk or quota is full; the checksum still decides whether
+    the assembled file is accepted. Without a
     checksum nothing could vouch for an old partial file, so each call starts
     fresh. Only failures that make no progress count against the retry limit.
     """
@@ -208,6 +236,10 @@ def download_verified_file(
                     })
                 time.sleep(_DOWNLOAD_RETRY_DELAY_SECONDS * max(1, failures))
                 continue
+            except OSError as exc:
+                if exc.errno in _DISK_FULL_ERRNOS:
+                    partial.unlink(missing_ok=True)
+                raise
             if expected_sha256 is not None:
                 actual = sha256_file(partial) if partial.is_file() else None
                 if actual != expected_sha256:

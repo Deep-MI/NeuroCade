@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from contextlib import suppress
 from pathlib import Path
 from typing import BinaryIO
@@ -25,10 +26,32 @@ def run_log_paths(case_dir: Path, run_id: str) -> tuple[Path, Path]:
     return run_dir / "stdout.log", run_dir / "stderr.log"
 
 
+class UnsafeRunLogPathError(ValueError):
+    """The run log folder was replaced by a link or points outside its case."""
+
+
+def _refuse_links(paths: tuple[Path, ...]) -> None:
+    for candidate in paths:
+        if candidate.is_symlink():
+            raise UnsafeRunLogPathError(f"Run log path is a symbolic link: {candidate}")
+
+
 def initialize_run_logs(case_dir: Path, run_id: str) -> tuple[Path, Path]:
-    """Create empty isolated logs so a queued run never exposes older output."""
+    """Create empty isolated logs so a queued run never exposes older output.
+
+    Commands run inside the case can plant links at ``scripts``,
+    ``scripts/runs`` or the run folder; following them would make this and
+    later runs write their logs into another case. Such paths are refused with
+    :class:`UnsafeRunLogPathError`.
+    """
     stdout_path, stderr_path = run_log_paths(case_dir, run_id)
-    stdout_path.parent.mkdir(parents=True, exist_ok=True)
+    run_dir = stdout_path.parent
+    guarded = (case_dir / "scripts", run_dir.parent, run_dir, stdout_path, stderr_path)
+    _refuse_links(guarded)
+    run_dir.mkdir(parents=True, exist_ok=True)
+    _refuse_links(guarded)
+    if not run_dir.resolve(strict=True).is_relative_to(case_dir.resolve(strict=True)):
+        raise UnsafeRunLogPathError("Run log folder escapes its case")
     stdout_path.touch()
     stderr_path.touch()
     return stdout_path, stderr_path
@@ -48,28 +71,59 @@ def _refresh_run_dir(run_dir: Path) -> None:
         os.listdir(run_dir)
 
 
+def _relative_parts(path: Path, root: Path) -> tuple[str, ...] | None:
+    """Return ``path``'s components below ``root`` without following links."""
+    try:
+        parts = path.relative_to(root).parts
+    except ValueError:
+        return None
+    return parts if parts and ".." not in parts else None
+
+
 def open_contained_log(path: Path, root: Path) -> BinaryIO | None:
     """Open a run log for reading only if it really lies inside ``root``.
 
     Run folders sit inside the case, which workflow and terminal commands can
-    write to. A command could replace its log, or the run folder, with a
-    symbolic link to any file the application can read (its environment,
-    another case); the log view would then show that file. The real location
-    must be a regular file inside ``root``, and the final open refuses a link
-    swapped in after the check.
+    write to. A command could replace its log, or any folder on the way to it,
+    with a symbolic link to a file the application can read (its environment,
+    another case); the log view would then show that file. The path is opened
+    one component at a time from ``root``, refusing a link at every step, so a
+    link swapped in at any moment is never followed. Returns ``None`` when the
+    log is missing, is not a regular file, or the path is refused.
     """
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    directory = getattr(os, "O_DIRECTORY", 0)
     try:
         base = root.resolve(strict=True)
-        resolved = path.resolve(strict=True)
     except OSError:
         return None
-    if not resolved.is_relative_to(base) or not resolved.is_file():
+    parts = _relative_parts(path, root)
+    if parts is None:
         return None
     try:
-        descriptor = os.open(resolved, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        current = os.open(base, os.O_RDONLY | directory)
     except OSError:
         return None
-    return os.fdopen(descriptor, "rb")
+    try:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_RDONLY | directory | nofollow, dir_fd=current)
+            os.close(current)
+            current = child
+        # Non-blocking so a planted FIFO cannot hang the request on open.
+        descriptor = os.open(parts[-1], os.O_RDONLY | nofollow | os.O_NONBLOCK, dir_fd=current)
+    except OSError:
+        os.close(current)
+        return None
+    os.close(current)
+    try:
+        if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+            os.close(descriptor)
+            return None
+        os.set_blocking(descriptor, True)
+        return os.fdopen(descriptor, "rb")
+    except OSError:
+        os.close(descriptor)
+        return None
 
 
 def _read_log_lines(path: Path, root: Path) -> list[str]:
@@ -158,10 +212,7 @@ def read_run_log_page(root: Path, run_id: str, *, stream: str = "stdout", offset
         raise ValueError("Invalid log pagination")
     paths = run_log_paths(root, run_id)
     path = paths[0 if stream == "stdout" else 1]
-    resolved = path.resolve()
-    if not resolved.is_relative_to(root.resolve()):
-        raise ValueError("Run log escapes the authorized root")
-    _refresh_run_dir(resolved.parent)
+    _refresh_run_dir(path.parent)
     handle = open_contained_log(path, root)
     if handle is None:
         return {

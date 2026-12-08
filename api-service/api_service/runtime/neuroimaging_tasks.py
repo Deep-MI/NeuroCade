@@ -83,10 +83,11 @@ def run_neuroimaging_workflow_task(
     from neurocade_runtime_tools.execution import LinkedRuntimeBind
 
     host_root = Path(bind_host_path).resolve()
-    stdout_path, stderr_path = initialize_run_logs(host_root, run_id)
-
     running = {"status": "running", "run_id": run_id, "tool_id": tool_id}
     try:
+        # Inside the try: a link planted in the case since submission must
+        # fail the run, not leave it queued.
+        stdout_path, stderr_path = initialize_run_logs(host_root, run_id)
         started = _update_run(run_id, status=RunStatus.running, result=running)
     except Exception as exc:
         failed = {
