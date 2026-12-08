@@ -308,13 +308,72 @@ def test_recorded_start_time_survives_reparenting(tmp_path: Path) -> None:
             os.kill(pid, 9)
 
 
-def test_foreground_start_shows_the_icon_and_removes_it_on_exit() -> None:
-    """Pin the wiring the library tests above cannot reach: the start flow."""
+def _run_sh_function(name: str) -> str:
+    """The text of one function from scripts/run.sh, to run it against stubs."""
     run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
-    assert '      start_tray\n    fi\n    runtime_start_application' in run_sh
+    start = run_sh.index(f"{name}() {{\n")
+    return run_sh[start : run_sh.index("\n}\n", start) + 3]
+
+
+def _foreground_cleanup(tmp_path: Path, *, recorded: str | None, launch_id: str) -> list[str]:
+    launch_file = tmp_path / "launch-id"
+    if recorded is not None:
+        launch_file.write_text(f"{recorded}\n", encoding="utf-8")
+    stubs = "".join(f'{step}() {{ echo {step}; }}; ' for step in ("stop_mcp_discovery", "stop_application", "stop_bridge", "stop_tray"))
+    script = f'set -euo pipefail; {stubs}{_run_sh_function("foreground_cleanup")}\nLAUNCH_ID_FILE="$1"; LAUNCH_ID="$2"; foreground_cleanup'
+    result = subprocess.run(["bash", "-c", script, "cleanup", str(launch_file), launch_id], capture_output=True, text=True, check=True)
+    return result.stdout.split()
+
+
+def test_foreground_cleanup_stops_everything_and_the_icon_last(tmp_path: Path) -> None:
+    steps = _foreground_cleanup(tmp_path, recorded="launch-1", launch_id="launch-1")
+    assert steps == ["stop_mcp_discovery", "stop_application", "stop_bridge", "stop_tray"]
+
+
+def test_foreground_cleanup_leaves_a_newer_launch_alone(tmp_path: Path) -> None:
+    """A restart from another terminal owns the teardown and its new application."""
+    assert _foreground_cleanup(tmp_path, recorded="launch-2", launch_id="launch-1") == ["stop_mcp_discovery"]
+    assert _foreground_cleanup(tmp_path, recorded=None, launch_id="launch-1") == ["stop_mcp_discovery"]
+
+
+def test_foreground_start_installs_its_cleanup_before_the_icon() -> None:
+    """Pin the wiring the function tests cannot reach: the start flow."""
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    trap = run_sh.index("trap foreground_cleanup EXIT INT TERM")
+    assert trap < run_sh.index("      start_tray\n    fi\n    runtime_start_application")
     for runtime in ("runtime_docker.sh", "runtime_apptainer.sh"):
-        library = (REPO_ROOT / "scripts/lib" / runtime).read_text(encoding="utf-8")
-        assert "trap 'stop_tray || true; stop_mcp_discovery" in library, runtime
+        assert "trap " not in (REPO_ROOT / "scripts/lib" / runtime).read_text(encoding="utf-8").split("runtime_follow_logs")[0], runtime
+
+
+def _refuse(tmp_path: Path, *, force: int, bridge_ours: bool, runs: str) -> subprocess.CompletedProcess[str]:
+    stubs = (
+        f"pid_matches() {{ {'true' if bridge_ours else 'false'}; }}; "
+        f"bridge_active_runs() {{ printf '%s' {runs!r}; }}; "
+    )
+    script = f'set -euo pipefail; STOP_REFUSED_EXIT=3; FORCE={force}; BRIDGE_PID_FILE=x; {stubs}{_run_sh_function("refuse_while_workflows_run")}\nrefuse_while_workflows_run stop; echo proceeding'
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+
+def test_stop_refuses_with_its_own_exit_code_while_workflows_run(tmp_path: Path) -> None:
+    refused = _refuse(tmp_path, force=0, bridge_ours=True, runs="2")
+    assert refused.returncode == 3
+    assert "2 workflow(s) are still running" in refused.stderr
+    assert "proceeding" not in refused.stdout
+
+
+def test_stop_proceeds_when_forced_idle_or_the_bridge_cannot_be_asked(tmp_path: Path) -> None:
+    assert _refuse(tmp_path, force=1, bridge_ours=True, runs="2").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=True, runs="0").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=True, runs="").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=False, runs="2").stdout.strip() == "proceeding"
+
+
+def test_restart_forwards_start_options_and_lets_stop_check_again() -> None:
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    assert "FORWARDED_START_OPTIONS+=(--mcp)" in run_sh
+    assert 'FORWARDED_START_OPTIONS+=(--mcp-access "$2")' in run_sh
+    restart = run_sh[run_sh.index("  restart)\n") : run_sh.index("  stop)\n")]
+    assert "stop --force" not in restart
 
 
 def test_desktop_window_launcher_never_adds_an_icon() -> None:
@@ -322,17 +381,8 @@ def test_desktop_window_launcher_never_adds_an_icon() -> None:
     assert "[runtimeLauncher, 'start', '--no-tray']" in main
 
 
-
-def test_stopping_with_running_workflows_needs_force_except_after_a_confirmation() -> None:
-    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
-    assert "refuse_while_workflows_run stop" in run_sh
-    assert "refuse_while_workflows_run restart" in run_sh
-    # The icon's menu and the desktop window ask first, so they stop with --force.
-    assert "[launcher, 'stop', '--force']" in (REPO_ROOT / "client/electron/tray.mjs").read_text(encoding="utf-8")
-    assert "[runtimeLauncher, 'stop', '--force']" in (REPO_ROOT / "client/electron/main.mjs").read_text(encoding="utf-8")
-
-
-def test_a_failed_foreground_start_removes_the_icon() -> None:
-    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
-    trap = run_sh.index("trap 'stop_tray || true' EXIT")
-    assert trap < run_sh.index("      start_tray\n    fi\n    runtime_start_application")
+def test_status_icons_force_a_stop_only_after_a_confirmation() -> None:
+    """The menus' run counts can be a poll old; unconfirmed stops let run.sh check."""
+    tray_mjs = (REPO_ROOT / "client/electron/tray.mjs").read_text(encoding="utf-8")
+    assert "[launcher, 'stop', ...(force ? ['--force'] : [])]" in tray_mjs
+    assert "STOP_REFUSED_WORKFLOWS_RUNNING = 3" in tray_mjs

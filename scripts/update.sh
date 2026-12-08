@@ -220,7 +220,9 @@ rollback() {
     "$ROOT_DIR/scripts/run.sh" start -d >/dev/null 2>&1 || restore_failed=1
   else
     echo "Update failed; restoring NeuroCade ${current:-previous version}." >&2
-    if ! "$ROOT_DIR/scripts/run.sh" stop >/dev/null 2>&1; then
+    # Rollback deliberately tears down the updated application, including
+    # any workflow it already started.
+    if ! "$ROOT_DIR/scripts/run.sh" stop --force >/dev/null 2>&1; then
       KEEP_WORK_DIR=1
       echo "ROLLBACK INCOMPLETE: the updated application could not be stopped. Recovery backup retained at $BACKUP" >&2
       (( status != 0 )) || status=1

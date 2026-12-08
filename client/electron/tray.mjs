@@ -119,35 +119,57 @@ function openInBrowser() {
   if (state.appUrl) void shell.openExternal(state.appUrl);
 }
 
+// scripts/run.sh stop refuses with this code while workflows are running.
+const STOP_REFUSED_WORKFLOWS_RUNNING = 3;
+
+async function confirmStopWithWorkflows(detail) {
+  const { response } = await dialog.showMessageBox({
+    type: 'warning',
+    title: 'Stop NeuroCade',
+    message: 'Stop NeuroCade while workflows are running?',
+    detail: detail ?? undefined,
+    buttons: ['Stop NeuroCade', 'Cancel'],
+    defaultId: 1,
+    cancelId: 1,
+  });
+  return response === 0;
+}
+
 async function stopNeuroCade(view) {
-  if (view.stopNeedsConfirmation) {
-    const { response } = await dialog.showMessageBox({
-      type: 'warning',
-      title: 'Stop NeuroCade',
-      message: 'Stop NeuroCade while workflows are running?',
-      detail: view.stopConfirmationDetail ?? undefined,
-      buttons: ['Stop NeuroCade', 'Cancel'],
-      defaultId: 1,
-      cancelId: 1,
-    });
-    if (response !== 0) return;
-  }
+  // The run count shown can be up to one poll old, so only a confirmed stop
+  // passes --force; otherwise the launcher makes the final check itself.
+  const force = view.stopNeedsConfirmation;
+  if (force && !(await confirmStopWithWorkflows(view.stopConfirmationDetail))) return;
   state.stopping = true;
   render();
+  runStop(force);
+}
+
+function runStop(force) {
   // The launcher stops the application, the bridge and finally this icon. Run
   // it detached so it survives this process being terminated by that stop.
   const log = openSync(stopLogPath, 'a');
-  // The menu has already asked about running workflows, so stop them too.
-  const child = spawn('bash', [launcher, 'stop', '--force'], {
+  const child = spawn('bash', [launcher, 'stop', ...(force ? ['--force'] : [])], {
     cwd: repoRoot,
     detached: true,
     stdio: ['ignore', log, log],
   });
   child.on('error', (error) => reportStopFailure(error.message));
   child.on('exit', (code) => {
-    if (code !== 0) reportStopFailure(`The launcher exited with code ${code}.`);
+    if (code === STOP_REFUSED_WORKFLOWS_RUNNING && !force) void confirmRefusedStop();
+    else if (code !== 0) reportStopFailure(`The launcher exited with code ${code}.`);
   });
   child.unref();
+}
+
+async function confirmRefusedStop() {
+  // Workflows started since the last poll.
+  if (await confirmStopWithWorkflows('Workflows started since the menu was last updated. Stopping NeuroCade interrupts them.')) {
+    runStop(true);
+    return;
+  }
+  state.stopping = false;
+  render();
 }
 
 function reportStopFailure(detail) {
@@ -155,7 +177,7 @@ function reportStopFailure(detail) {
   render();
   dialog.showErrorBox(
     'NeuroCade could not be stopped',
-    `${detail}\n\nSee ${stopLogPath}, or run ./scripts/run.sh stop from the repository root.`,
+    `${detail}\n\nSee ${stopLogPath}, or run ./scripts/run.sh stop --force from the repository root.`,
   );
 }
 

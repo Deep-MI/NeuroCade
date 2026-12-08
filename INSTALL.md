@@ -113,7 +113,10 @@ other installations, and records release provenance after successful setup.
 
 `stop` and `restart` refuse while workflows are running, because stopping ends
 them; add `--force` to stop them anyway. Runs ended this way are recorded as
-canceled.
+canceled. A refusal exits with status 3, distinct from other failures. The check
+asks the runtime bridge; if the bridge cannot be reached, `stop` proceeds, and
+workflows that were only queued resume at the next start. Closing the desktop
+window launcher stops NeuroCade including running workflows.
 
 Startup validates the host, updates the managed bridge, prepares the application
 artifact and policy-managed tools, verifies bridge protocol/backend compatibility, and

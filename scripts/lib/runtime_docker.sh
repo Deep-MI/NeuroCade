@@ -78,7 +78,6 @@ runtime_start_application() {
   if [[ "$DETACH" -eq 1 ]]; then
     "${DOCKER_APP_ARGS[@]}" -d --restart unless-stopped "$IMAGE"
   else
-    trap 'stop_tray || true; stop_mcp_discovery || true; stop_application || true; stop_bridge || true' EXIT INT TERM
     "${DOCKER_APP_ARGS[@]}" --rm "$IMAGE" &
     wait "$!"
   fi

@@ -85,6 +85,9 @@ EOF
 }
 
 fail() { echo "ERROR: $*" >&2; exit 1; }
+# Distinct from failures, so callers (the status icons, update rollback) can
+# tell "workflows are still running" apart from a stop that went wrong.
+STOP_REFUSED_EXIT=3
 truthy() { case "${1:-}" in 1|true|TRUE|yes|YES|on|ON) return 0 ;; *) return 1 ;; esac; }
 
 print_browser_url() {
@@ -248,7 +251,21 @@ refuse_while_workflows_run() {
   pid_matches "$BRIDGE_PID_FILE" "neurocade-runtime-bridge" || return 0
   active_runs="$(bridge_active_runs || true)"
   [[ "$active_runs" =~ ^[0-9]+$ ]] && (( active_runs > 0 )) || return 0
-  fail "$active_runs workflow(s) are still running and would be stopped. Wait for them to finish, or run ./scripts/run.sh $action --force."
+  echo "ERROR: $active_runs workflow(s) are still running and would be stopped. Wait for them to finish, or run ./scripts/run.sh $action --force." >&2
+  exit "$STOP_REFUSED_EXIT"
+}
+
+# Cleanup for a foreground start: whatever ends it (the application exiting,
+# Ctrl-C, a failed step) takes its bridge and status icon along. When the
+# launch session is no longer this start's, another `stop` or `restart` owns
+# the teardown and may already have started a newer application.
+foreground_cleanup() {
+  stop_mcp_discovery || true
+  [[ -n "${LAUNCH_ID:-}" && "$(sed -n '1p' "$LAUNCH_ID_FILE" 2>/dev/null)" == "$LAUNCH_ID" ]] || return 0
+  stop_application || true
+  stop_bridge || true
+  # Last, as in `stop`: the icon reports a stop that fails before it.
+  stop_tray || true
 }
 
 begin_launch_session() {
@@ -388,8 +405,8 @@ while [[ $# -gt 0 ]]; do
     -d|--detach) DETACH=1; shift ;;
     --build) BUILD=1; shift ;;
     --force) FORCE=1; shift ;;
-    --mcp) MCP_ENABLED=true; MCP_EXPLICIT=1; shift ;;
-    --mcp-access) [[ $# -ge 2 ]] || fail "--mcp-access requires read or standard"; MCP_ACCESS="$2"; MCP_EXPLICIT=1; shift 2 ;;
+    --mcp) MCP_ENABLED=true; MCP_EXPLICIT=1; FORWARDED_START_OPTIONS+=(--mcp); shift ;;
+    --mcp-access) [[ $# -ge 2 ]] || fail "--mcp-access requires read or standard"; MCP_ACCESS="$2"; MCP_EXPLICIT=1; FORWARDED_START_OPTIONS+=(--mcp-access "$2"); shift 2 ;;
     --port) [[ $# -ge 2 ]] || fail "--port requires a value"; HTTP_PORT="$2"; FORWARDED_START_OPTIONS+=(--port "$2"); shift 2 ;;
     --port=*) HTTP_PORT="${1#*=}"; FORWARDED_START_OPTIONS+=("$1"); shift ;;
     --no-tray) TRAY_MODE=false; FORWARDED_START_OPTIONS+=(--no-tray); shift ;;
@@ -440,13 +457,17 @@ case "$COMMAND" in
     fi
     ;;
   restart)
+    # Fail fast before a long build; `stop` checks again under the launcher
+    # lock, so a workflow submitted during the build is not stopped unasked.
     load_launch_id
     refuse_while_workflows_run restart
     if [[ "$BUILD" -eq 1 ]]; then
       [[ "$RUNTIME" == docker ]] || fail "--build is only valid with docker"
       "$ROOT_DIR/scripts/build_image.sh"
     fi
-    bash "$ROOT_DIR/scripts/run.sh" stop --force
+    stop_options=()
+    [[ "$FORCE" -eq 1 ]] && stop_options=(--force)
+    bash "$ROOT_DIR/scripts/run.sh" stop ${stop_options[@]+"${stop_options[@]}"}
     exec bash "$ROOT_DIR/scripts/run.sh" start -d ${FORWARDED_START_OPTIONS[@]+"${FORWARDED_START_OPTIONS[@]}"}
     ;;
   stop)
@@ -514,7 +535,7 @@ case "$COMMAND" in
     fi
     MCP_LAUNCHER_PID=$$
     if [[ "$DETACH" -eq 0 && "$MCP_ENABLED" == true ]]; then
-      trap 'stop_tray || true; stop_application; stop_bridge; rm -f "$RUNTIME_DIR/mcp.json"; exit 1' USR1
+      trap 'foreground_cleanup; rm -f "$RUNTIME_DIR/mcp.json"; exit 1' USR1
     fi
     (
       if ! publish_mcp_descriptor; then
@@ -526,9 +547,8 @@ case "$COMMAND" in
     # A foreground start shows the icon while it waits on the application; its
     # exit handler removes the icon again. The desktop window passes --no-tray.
     if [[ "$DETACH" -eq 0 ]]; then
-      # Until the application's own exit handler is installed, remove the
-      # icon if anything in between fails.
-      trap 'stop_tray || true' EXIT
+      # From here on, anything that ends this start cleans up after it.
+      trap foreground_cleanup EXIT INT TERM
       start_tray
     fi
     runtime_start_application
