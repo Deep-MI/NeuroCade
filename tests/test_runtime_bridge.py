@@ -8,6 +8,7 @@ import hashlib
 import io
 import json
 import os
+import ssl
 import sys
 import threading
 from pathlib import Path
@@ -37,16 +38,15 @@ from neurocade_runtime_tools.execution import (
 )
 from neurocade_runtime_tools.images import (
     PreparedImage,
-    _DockerPullProgress,
-    _progress_frames,
-    _pull_docker_image,
     _storage_preflight,
+    clear_platform_resolutions,
     download_verified_file,
     load_named_image_manifest,
     prepare_image,
     resolve_docker_image_platform,
 )
 from neurocade_runtime_tools.protocol import PROTOCOL_VERSION, RuntimeImageSpec, relative_to_data_root
+from neurocade_runtime_tools.pull_progress import _DockerPullProgress, _progress_frames, _pull_docker_image
 from requests import Session
 
 
@@ -187,9 +187,9 @@ def test_apptainer_pull_uses_digest_without_tag(monkeypatch: pytest.MonkeyPatch,
     def fake_run(command: list[str], **_kwargs):  # noqa: ANN202
         commands.append(command)
         Path(command[3]).write_bytes(b"sif")
-        return SimpleNamespace(returncode=0, stdout="", stderr="")
+        return 0, ""
 
-    monkeypatch.setattr("neurocade_runtime_tools.images.run_managed_command", fake_run)
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress._run_pty_command", fake_run)
     prepared = prepare_image(
         RuntimeImageSpec("deepmi/fastsurfer:1.0", oci_digest=digest),
         backend="apptainer",
@@ -243,7 +243,7 @@ def test_verified_download_uses_valid_cache(monkeypatch: pytest.MonkeyPatch, tmp
     target = tmp_path / "tool.sif"
     target.write_bytes(b"verified")
     checksum = hashlib.sha256(b"verified").hexdigest()
-    monkeypatch.setattr("neurocade_runtime_tools.images.requests.get", lambda *_args, **_kwargs: pytest.fail("downloaded"))
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", lambda *_args, **_kwargs: pytest.fail("downloaded"))
 
     assert download_verified_file("https://example.test/tool.sif", target, expected_sha256=checksum) == target
 
@@ -263,8 +263,8 @@ def test_verified_download_retries_transient_http_failure(monkeypatch: pytest.Mo
         responses.append(response)
     sleeps: list[int] = []
     progress: list[dict[str, object]] = []
-    monkeypatch.setattr("neurocade_runtime_tools.images.requests.get", lambda *_args, **_kwargs: responses.pop(0))
-    monkeypatch.setattr("neurocade_runtime_tools.images.time.sleep", sleeps.append)
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", lambda *_args, **_kwargs: responses.pop(0))
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.time.sleep", sleeps.append)
 
     assert download_verified_file(
         "https://example.test/tool.sif",
@@ -292,9 +292,9 @@ def test_verified_download_does_not_retry_permanent_http_failure(
         calls += 1
         return response
 
-    monkeypatch.setattr("neurocade_runtime_tools.images.requests.get", fail)
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", fail)
     monkeypatch.setattr(
-        "neurocade_runtime_tools.images.time.sleep", lambda *_args: pytest.fail("retried permanent failure")
+        "neurocade_runtime_tools.downloads.time.sleep", lambda *_args: pytest.fail("retried permanent failure")
     )
 
     with pytest.raises(requests.HTTPError):
@@ -309,10 +309,11 @@ def test_verified_download_does_not_retry_tls_failure(monkeypatch: pytest.Monkey
     def fail(*_args, **_kwargs):  # noqa: ANN202
         nonlocal calls
         calls += 1
-        raise requests.exceptions.SSLError("certificate verification failed")
+        verification = ssl.SSLCertVerificationError(1, "certificate verify failed")
+        raise requests.exceptions.SSLError(verification) from verification
 
-    monkeypatch.setattr("neurocade_runtime_tools.images.requests.get", fail)
-    monkeypatch.setattr("neurocade_runtime_tools.images.time.sleep", lambda *_args: pytest.fail("retried TLS failure"))
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.requests.get", fail)
+    monkeypatch.setattr("neurocade_runtime_tools.downloads.time.sleep", lambda *_args: pytest.fail("retried TLS failure"))
 
     with pytest.raises(requests.exceptions.SSLError):
         download_verified_file("https://example.test/tool.sif", target)
@@ -377,7 +378,7 @@ def test_docker_pull_unknown_output_refreshes_activity_without_false_zero(
 ) -> None:
     updates: list[dict] = []
     clock = iter((10.0, 13.0, 13.0))
-    monkeypatch.setattr("neurocade_runtime_tools.images.time.monotonic", lambda: next(clock))
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress.time.monotonic", lambda: next(clock))
     tracker = _DockerPullProgress("example/tool:1.0", updates.append)
 
     tracker.publish(phase="downloading", progress=0.0)
@@ -512,24 +513,32 @@ def test_configured_docker_platform_rejects_invalid_value(monkeypatch: pytest.Mo
         configured_docker_platform()
 
 
+@pytest.fixture(autouse=True)
+def _forget_registry_platforms():
+    clear_platform_resolutions()
+    yield
+    clear_platform_resolutions()
+
+
 def test_prepare_image_uses_native_platform_for_pull_and_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     captured: dict[str, object] = {}
     monkeypatch.setenv("NEUROCADE_DOCKER_PLATFORM", "linux/amd64")
-    results = iter([
-        SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"manifests": [
-                {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
-                {"platform": {"os": "linux", "architecture": "amd64"}},
-            ]}),
-            stderr="",
-        ),
-        SimpleNamespace(returncode=1, stdout="", stderr=""),
-    ])
+    manifest = SimpleNamespace(
+        returncode=0,
+        stdout=json.dumps({"manifests": [
+            {"platform": {"os": "linux", "architecture": "arm64", "variant": "v8"}},
+            {"platform": {"os": "linux", "architecture": "amd64"}},
+        ]}),
+        stderr="",
+    )
+    absent = SimpleNamespace(returncode=1, stdout="", stderr="")
     monkeypatch.setattr("neurocade_runtime_tools.images.detected_docker_host_platform", lambda: "linux/arm64")
-    monkeypatch.setattr("neurocade_runtime_tools.images.run_managed_command", lambda *_args, **_kwargs: next(results))
+    monkeypatch.setattr(
+        "neurocade_runtime_tools.images.run_managed_command",
+        lambda args, **_kwargs: manifest if args[:3] == ["docker", "manifest", "inspect"] else absent,
+    )
     monkeypatch.setattr("neurocade_runtime_tools.images._storage_preflight", lambda: {})
 
     def fake_pull(reference: str, **kwargs) -> None:  # noqa: ANN003
@@ -662,9 +671,9 @@ def test_docker_pull_failure_preserves_registry_diagnostic(monkeypatch: pytest.M
         except StopIteration as exc:
             raise OSError(errno.EIO, "end of pseudo-terminal") from exc
 
-    monkeypatch.setattr("neurocade_runtime_tools.images.subprocess.Popen", FakeProcess)
-    monkeypatch.setattr("neurocade_runtime_tools.images.os.read", fake_read)
-    monkeypatch.setattr("neurocade_runtime_tools.images._terminate_process_group", lambda _process: None)
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress.subprocess.Popen", FakeProcess)
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress.os.read", fake_read)
+    monkeypatch.setattr("neurocade_runtime_tools.pull_progress._terminate_process_group", lambda _process: None)
 
     with pytest.raises(RuntimeError, match="no matching manifest for linux/arm64/v8"):
         _pull_docker_image(

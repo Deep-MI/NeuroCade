@@ -1,10 +1,11 @@
 """Contracts for the background status icon owned by scripts/lib/tray.sh.
 
-A detached launch in a desktop session shows a menu-bar / top-bar icon. The
-launcher decides whether that is possible (desktop session, installed
-Electron, opt-out) and owns the icon's PID file, so a restart never stacks a
-second icon and a stop never leaves one behind. A stub Electron binary stands
-in for the real one.
+A launch from a terminal in a desktop session shows a menu-bar / top-bar icon. The
+launcher decides whether that is possible (desktop session, a panel for the
+Python icon or an installed Electron, opt-out), picks the implementation and
+owns the icon's PID file, so a restart never stacks a second icon and a stop
+never leaves one behind. Stub binaries stand in for the Python icon from the
+bridge environment and for Electron.
 """
 
 from __future__ import annotations
@@ -27,7 +28,19 @@ while :; do sleep 0.2; done
 """
 
 
-def _fake_root(tmp_path: Path, *, electron: bool = True) -> Path:
+_FAKE_PYTHON_TRAY = """#!/usr/bin/env bash
+if [[ "${1:-}" == --check ]]; then
+  [[ "${FAKE_TRAY_HOST:-yes}" == yes ]] && exit 0
+  echo "the desktop shows no StatusNotifierItem icons (on GNOME, enable the AppIndicator extension)" >&2
+  exit 3
+fi
+trap 'exit 0' TERM
+printf '%s\\n' "$*" >>"$FAKE_PYTHON_TRAY_ARGS"
+while :; do sleep 0.2; done
+"""
+
+
+def _fake_root(tmp_path: Path, *, electron: bool = True, python_tray: bool = False) -> Path:
     root = tmp_path / "root"
     (root / ".runtime").mkdir(parents=True)
     (root / "client/electron").mkdir(parents=True)
@@ -39,6 +52,11 @@ def _fake_root(tmp_path: Path, *, electron: bool = True) -> Path:
         binary.write_text(_FAKE_ELECTRON, encoding="utf-8")
         binary.chmod(0o755)
         (package / "path.txt").write_text("electron", encoding="utf-8")
+    if python_tray:
+        binary = root / ".runtime/bridge-venv/bin/neurocade-tray"
+        binary.parent.mkdir(parents=True)
+        binary.write_text(_FAKE_PYTHON_TRAY, encoding="utf-8")
+        binary.chmod(0o755)
     return root
 
 
@@ -50,6 +68,7 @@ def _run(root: Path, script: str, **env_overrides: str) -> subprocess.CompletedP
         "RUNTIME_DIR": str(root / ".runtime"),
         "BRIDGE_PORT": "8765",
         "FAKE_ELECTRON_ARGS": str(root / "electron-args.txt"),
+        "FAKE_PYTHON_TRAY_ARGS": str(root / "python-tray-args.txt"),
         # Default to a Linux desktop session; tests override what they probe.
         "TRAY_PLATFORM": "Linux",
         "DISPLAY": ":0",
@@ -75,9 +94,9 @@ def _tray_pid(root: Path) -> int:
     return int((root / ".runtime/tray.pid").read_text(encoding="utf-8").splitlines()[0])
 
 
-def _electron_args(root: Path, timeout: float = 10.0) -> str:
+def _electron_args(root: Path, timeout: float = 10.0, name: str = "electron-args.txt") -> str:
     """Arguments the stub Electron recorded; it writes them after it starts."""
-    args_file = root / "electron-args.txt"
+    args_file = root / name
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if args_file.exists() and args_file.read_text(encoding="utf-8").endswith("\n"):
@@ -139,6 +158,54 @@ def test_missing_electron_download_skips_quietly_by_default(tmp_path: Path) -> N
     result = _should_start(_fake_root(tmp_path, electron=False))
     assert result.returncode != 0
     assert result.stderr == ""
+
+
+def test_python_icon_is_preferred_on_linux_and_stops_cleanly(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path, python_tray=True)
+    started = _run(root, "start_tray")
+    assert started.returncode == 0, started.stderr
+    assert "top bar" in started.stdout
+    pid = _tray_pid(root)
+    try:
+        args = _electron_args(root, name="python-tray-args.txt")
+        assert args.split() == ["--root", str(root), "--runtime-dir", str(root / ".runtime"), "--bridge-port", "8765"]
+        assert not (root / "electron-args.txt").exists()
+        assert _run(root, "tray_running").returncode == 0
+        assert _run(root, "start_tray").returncode == 0
+        assert _tray_pid(root) == pid
+        stopped = _run(root, "stop_tray")
+        assert stopped.returncode == 0, stopped.stderr
+        assert _wait_gone(pid)
+        assert not (root / ".runtime/tray.pid").exists()
+    finally:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, 9)
+
+
+def test_desktop_without_a_status_notifier_host_falls_back_to_electron(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path, python_tray=True)
+    started = _run(root, "start_tray", FAKE_TRAY_HOST="no")
+    assert started.returncode == 0, started.stderr
+    pid = _tray_pid(root)
+    try:
+        assert "tray.mjs" in _electron_args(root)
+        assert not (root / "python-tray-args.txt").exists()
+    finally:
+        _run(root, "stop_tray")
+        _wait_gone(pid)
+
+
+def test_without_any_icon_host_the_explicit_request_names_the_panel_problem(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path, electron=False, python_tray=True)
+    assert _should_start(root, FAKE_TRAY_HOST="no").returncode != 0
+    explained = _should_start(root, FAKE_TRAY_HOST="no", NEUROCADE_TRAY="true")
+    assert explained.returncode != 0
+    assert "AppIndicator" in explained.stderr
+
+
+def test_macos_never_uses_the_python_icon(tmp_path: Path) -> None:
+    root = _fake_root(tmp_path, electron=False, python_tray=True)
+    assert _should_start(root, TRAY_PLATFORM="Darwin", DISPLAY="<unset>").returncode != 0
 
 
 def test_explicit_request_explains_a_skip(tmp_path: Path) -> None:
@@ -239,3 +306,83 @@ def test_recorded_start_time_survives_reparenting(tmp_path: Path) -> None:
     finally:
         with contextlib.suppress(ProcessLookupError):
             os.kill(pid, 9)
+
+
+def _run_sh_function(name: str) -> str:
+    """The text of one function from scripts/run.sh, to run it against stubs."""
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    start = run_sh.index(f"{name}() {{\n")
+    return run_sh[start : run_sh.index("\n}\n", start) + 3]
+
+
+def _foreground_cleanup(tmp_path: Path, *, recorded: str | None, launch_id: str) -> list[str]:
+    launch_file = tmp_path / "launch-id"
+    if recorded is not None:
+        launch_file.write_text(f"{recorded}\n", encoding="utf-8")
+    stubs = "".join(f'{step}() {{ echo {step}; }}; ' for step in ("stop_mcp_discovery", "stop_application", "stop_bridge", "stop_tray"))
+    script = f'set -euo pipefail; {stubs}{_run_sh_function("foreground_cleanup")}\nLAUNCH_ID_FILE="$1"; LAUNCH_ID="$2"; foreground_cleanup'
+    result = subprocess.run(["bash", "-c", script, "cleanup", str(launch_file), launch_id], capture_output=True, text=True, check=True)
+    return result.stdout.split()
+
+
+def test_foreground_cleanup_stops_everything_and_the_icon_last(tmp_path: Path) -> None:
+    steps = _foreground_cleanup(tmp_path, recorded="launch-1", launch_id="launch-1")
+    assert steps == ["stop_mcp_discovery", "stop_application", "stop_bridge", "stop_tray"]
+
+
+def test_foreground_cleanup_leaves_a_newer_launch_alone(tmp_path: Path) -> None:
+    """A restart from another terminal owns the teardown and its new application."""
+    assert _foreground_cleanup(tmp_path, recorded="launch-2", launch_id="launch-1") == ["stop_mcp_discovery"]
+    assert _foreground_cleanup(tmp_path, recorded=None, launch_id="launch-1") == ["stop_mcp_discovery"]
+
+
+def test_foreground_start_installs_its_cleanup_before_the_icon() -> None:
+    """Pin the wiring the function tests cannot reach: the start flow."""
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    trap = run_sh.index("trap foreground_cleanup EXIT INT TERM")
+    assert trap < run_sh.index("      start_tray\n    fi\n    runtime_start_application")
+    for runtime in ("runtime_docker.sh", "runtime_apptainer.sh"):
+        assert "trap " not in (REPO_ROOT / "scripts/lib" / runtime).read_text(encoding="utf-8").split("runtime_follow_logs")[0], runtime
+
+
+def _refuse(tmp_path: Path, *, force: int, bridge_ours: bool, runs: str) -> subprocess.CompletedProcess[str]:
+    stubs = (
+        f"pid_matches() {{ {'true' if bridge_ours else 'false'}; }}; "
+        f"bridge_active_runs() {{ printf '%s' {runs!r}; }}; "
+    )
+    script = f'set -euo pipefail; STOP_REFUSED_EXIT=3; FORCE={force}; BRIDGE_PID_FILE=x; {stubs}{_run_sh_function("refuse_while_workflows_run")}\nrefuse_while_workflows_run stop; echo proceeding'
+    return subprocess.run(["bash", "-c", script], capture_output=True, text=True, check=False)
+
+
+def test_stop_refuses_with_its_own_exit_code_while_workflows_run(tmp_path: Path) -> None:
+    refused = _refuse(tmp_path, force=0, bridge_ours=True, runs="2")
+    assert refused.returncode == 3
+    assert "2 workflow(s) are still running" in refused.stderr
+    assert "proceeding" not in refused.stdout
+
+
+def test_stop_proceeds_when_forced_idle_or_the_bridge_cannot_be_asked(tmp_path: Path) -> None:
+    assert _refuse(tmp_path, force=1, bridge_ours=True, runs="2").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=True, runs="0").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=True, runs="").stdout.strip() == "proceeding"
+    assert _refuse(tmp_path, force=0, bridge_ours=False, runs="2").stdout.strip() == "proceeding"
+
+
+def test_restart_forwards_start_options_and_lets_stop_check_again() -> None:
+    run_sh = (REPO_ROOT / "scripts/run.sh").read_text(encoding="utf-8")
+    assert "FORWARDED_START_OPTIONS+=(--mcp)" in run_sh
+    assert 'FORWARDED_START_OPTIONS+=(--mcp-access "$2")' in run_sh
+    restart = run_sh[run_sh.index("  restart)\n") : run_sh.index("  stop)\n")]
+    assert "stop --force" not in restart
+
+
+def test_desktop_window_launcher_never_adds_an_icon() -> None:
+    main = (REPO_ROOT / "client/electron/main.mjs").read_text(encoding="utf-8")
+    assert "[runtimeLauncher, 'start', '--no-tray']" in main
+
+
+def test_status_icons_force_a_stop_only_after_a_confirmation() -> None:
+    """The menus' run counts can be a poll old; unconfirmed stops let run.sh check."""
+    tray_mjs = (REPO_ROOT / "client/electron/tray.mjs").read_text(encoding="utf-8")
+    assert "[launcher, 'stop', ...(force ? ['--force'] : [])]" in tray_mjs
+    assert "STOP_REFUSED_WORKFLOWS_RUNNING = 3" in tray_mjs

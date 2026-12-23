@@ -62,6 +62,7 @@ INSTALL_ID="$(sed -n '1p' "$INSTALL_ID_FILE")"
 source "$ROOT_DIR/scripts/lib/env.sh"
 source "$ROOT_DIR/scripts/lib/docker_cli.sh"
 source "$ROOT_DIR/scripts/lib/processes.sh"
+source "$ROOT_DIR/scripts/lib/tray.sh"
 unset NEUROCADE_RUNTIME HOST_DATA_DIR NEUROCADE_CONTAINER_NAME NEUROCADE_DATABASE_VOLUME NEUROCADE_IMAGE
 ENV_FILE="$CONFIG_FILE"
 load_env_file
@@ -111,7 +112,7 @@ if [[ "$RUNTIME" == apptainer ]]; then
   stop_pid_file "$RUNTIME_DIR/app.pid" "neurocade-app-amd64.sif"
 fi
 stop_pid_file "$RUNTIME_DIR/bridge.pid" "$RUNTIME_DIR/bridge-venv/bin/neurocade-runtime-bridge"
-stop_pid_file "$RUNTIME_DIR/tray.pid" "electron/tray.mjs" || true
+stop_tray || true
 
 if [[ "$RUNTIME" == docker ]]; then
   volume_owner="$(docker volume inspect --format '{{index .Labels "org.neurocade.install-id"}}' "$DATABASE_VOLUME" 2>/dev/null || true)"

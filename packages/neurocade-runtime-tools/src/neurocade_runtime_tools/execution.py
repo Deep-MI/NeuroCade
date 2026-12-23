@@ -94,6 +94,11 @@ class RuntimeContainerRunRequest:
     synthetic_fixture: bool = False
     workflow_test: bool = False
     run_id: str | None = None
+    # Optional caps for one container (Docker only; rootless Apptainer cannot
+    # rely on cgroup delegation, so it runs without them).
+    memory_mb: int | None = None
+    cpus: float | None = None
+    pids_limit: int | None = None
 
 
 def validate_synthetic_fixture(request: RuntimeContainerRunRequest, data_root: Path) -> None:
@@ -206,6 +211,9 @@ def runtime_container_run_payload(request: RuntimeContainerRunRequest | None) ->
         "synthetic_fixture": request.synthetic_fixture,
         "workflow_test": request.workflow_test,
         "run_id": request.run_id,
+        "memory_mb": request.memory_mb,
+        "cpus": request.cpus,
+        "pids_limit": request.pids_limit,
     }
 
 
@@ -226,6 +234,16 @@ def _resolved_path(value: Path | str | None) -> Path | None:
     if value is None:
         return None
     return Path(value).expanduser().resolve()
+
+
+def _open_log_for_writing(path: Path):
+    """Truncate and open a run log, refusing a symbolic link in its place.
+
+    Logs live in the case, which the command itself can write to; a link
+    swapped in for the log must not redirect this write to another file.
+    """
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0), 0o644)
+    return os.fdopen(descriptor, "w", encoding="utf-8")
 
 
 def _assert_contained(path: Path, root: Path, *, label: str) -> None:
@@ -390,7 +408,7 @@ def execute_local_runtime_request(request: RuntimeExecutionRequest) -> RuntimeEx
             stdout_path = _resolved_path(request.stdout_path)
             assert stdout_path is not None
             stdout_path.parent.mkdir(parents=True, exist_ok=True)
-            stdout_handle = stdout_path.open("w", encoding="utf-8")
+            stdout_handle = _open_log_for_writing(stdout_path)
             if request.log_lines:
                 stdout_handle.write("".join(line if line.endswith("\n") else f"{line}\n" for line in request.log_lines))
                 stdout_handle.flush()
@@ -399,7 +417,7 @@ def execute_local_runtime_request(request: RuntimeExecutionRequest) -> RuntimeEx
             stderr_path = _resolved_path(request.stderr_path)
             assert stderr_path is not None
             stderr_path.parent.mkdir(parents=True, exist_ok=True)
-            stderr_handle = stderr_path.open("w", encoding="utf-8")
+            stderr_handle = _open_log_for_writing(stderr_path)
             stderr_target = stderr_handle
 
         process = subprocess.Popen(

@@ -41,7 +41,8 @@ Its completed status reports command exit, not a successful workflow assertion.
 Read stdout/stderr; some CLI help requests legitimately exit nonzero.
 
 Workflow scripts receive `${INPUTS[n]}`, `${OUTPUTS[n]}`, `${RUN_DIR}`,
-`${CASE_ROOT}`, and `${DEVICE}`. When `case_output_folder` is configured, they
+`${CASE_ROOT}`, `${DEVICE}`, and `${THREADS}` (CPU threads for this run; pass it
+to the tool's own thread option, since many default to one). When `case_output_folder` is configured, they
 also receive `${OUTPUT_ROOT}`, `${OUTPUT_PARENT}`, and `${OUTPUT_NAME}`.
 Declared output paths are relative to `case_output_folder` when present,
 otherwise to the active case/workspace. For example, `case_output_folder:

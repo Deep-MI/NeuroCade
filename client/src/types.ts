@@ -176,6 +176,11 @@ export interface OutputsListResponse {
   volumes: OutputVolume[];
 }
 
+export interface TerminalImage {
+  id: string;
+  image: string;
+}
+
 export interface RunResult {
   run_id: string;
   case_id: string;
@@ -233,12 +238,16 @@ export interface AssistantActivity {
   run_id?: string | null;
   mode?: 'synchronous' | 'background' | null;
   device?: 'cpu' | 'gpu' | null;
-  phase?: 'waiting' | 'resolving_platform' | 'downloading' | 'extracting' | 'preparing' | 'verifying' | 'ready' | null;
+  phase?: 'waiting' | 'resolving_platform' | 'downloading' | 'retrying' | 'extracting' | 'converting' | 'preparing' | 'verifying' | 'ready' | null;
   progress?: number | null;
   completed_layers?: number | null;
   total_layers?: number | null;
   current_bytes?: number | null;
   total_bytes?: number | null;
+  bytes_per_second?: number | null;
+  eta_seconds?: number | null;
+  attempt?: number | null;
+  attempts?: number | null;
   disk_free_bytes?: number | null;
   disk_warning?: string | null;
   reclaimable_storage?: Record<string, string> | null;

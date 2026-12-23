@@ -172,6 +172,30 @@ def test_user_workflow_upsert_rejects_invalid_definition_without_changing_overla
     assert resolve_workflow("fastsurfer_fast", settings=settings, user_id="user-1").description == definition["description"]
 
 
+def test_user_workflow_cannot_take_the_terminal_command_run_type(tmp_path):
+    """Runs of that type are hidden from case status and output indexing."""
+    from api_service.runtime_tools.workflow_catalog import WorkflowCatalog, _atomic_write_catalog
+
+    from backend_common.run_statuses import TERMINAL_COMMAND_RUN_TYPE
+
+    settings = SimpleNamespace(outputs_dir=tmp_path / "output")
+    definition = resolve_workflow("fastsurfer_fast").model_dump(mode="json", by_alias=True, exclude_none=True)
+    definition.update(id=TERMINAL_COMMAND_RUN_TYPE, description="Hidden runs.")
+
+    with pytest.raises(ValueError, match="reserved"):
+        upsert_user_workflow(settings, "user-1", definition)
+    assert not user_workflow_catalog_path(settings, "user-1").exists()
+
+    # An overlay written before the id was reserved is not merged either.
+    _atomic_write_catalog(
+        user_workflow_catalog_path(settings, "user-1"),
+        WorkflowCatalog(version=1, tools=[NeuroimagingWorkflow.model_validate(definition)]),
+    )
+    with pytest.raises(ValueError):
+        resolve_workflow(TERMINAL_COMMAND_RUN_TYPE, settings=settings, user_id="user-1")
+    assert resolve_workflow("fastsurfer_fast", settings=settings, user_id="user-1").id == "fastsurfer_fast"
+
+
 def test_user_created_workflow_appears_only_in_its_owner_search(tmp_path):
     settings = SimpleNamespace(outputs_dir=tmp_path / "output")
     definition = resolve_workflow("fastsurfer_fast").model_dump(mode="json", by_alias=True, exclude_none=True)
@@ -644,3 +668,16 @@ def test_workflow_reports_unchanged_existing_output_as_preexisting(monkeypatch, 
 
     output = next(item for item in result["outputs"] if item["name"] == "whole_brain_segmentation")
     assert output["state"] == "preexisting"
+
+
+
+def test_workflow_results_do_not_read_logs_linked_outside_the_case(tmp_path):
+    case_root = tmp_path / "case"
+    case_root.mkdir()
+    secret = tmp_path / "environ"
+    secret.write_text("BRIDGE_TOKEN=secret-token", encoding="utf-8")
+    log = case_root / "stdout.log"
+    log.symlink_to(secret)
+
+    assert execution_module._read_log(log, case_root, 1000) == ""
+    assert execution_module._read_log(None, case_root, 1000) == ""

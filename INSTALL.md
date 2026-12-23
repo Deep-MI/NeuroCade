@@ -88,6 +88,9 @@ Configuration is written atomically and its original copy is preserved in
 
 Failed or interrupted release downloads never become accepted archives. Rerun
 the same command after resolving connectivity, permissions, or disk issues.
+An interrupted Apptainer SIF download continues from the bytes already received
+when you rerun the installer; if the resumed file fails its checksum, the
+download restarts once from the beginning.
 An interrupted first installation resumes its extracted version, preserving data;
 it does not enter the transactional upgrade path until setup has completed.
 A checksum mismatch stops installation; retry from the official release rather
@@ -102,6 +105,7 @@ other installations, and records release provenance after successful setup.
 ```bash
 ./scripts/run.sh start -d
 ./scripts/run.sh stop
+./scripts/run.sh restart        # stop, then start in the background; --build rebuilds first (Docker)
 ./scripts/run.sh status
 ./scripts/run.sh logs
 ./scripts/run.sh pull           # Docker pull; Apptainer artifacts are installer-managed
@@ -109,6 +113,13 @@ other installations, and records release provenance after successful setup.
 ./scripts/run.sh prepare-tools
 ./scripts/run.sh doctor
 ```
+
+`stop` and `restart` refuse while workflows are running, because stopping ends
+them; add `--force` to stop them anyway. Runs ended this way are recorded as
+canceled. A refusal exits with status 3, distinct from other failures. The check
+asks the runtime bridge; if the bridge cannot be reached, `stop` proceeds, and
+workflows that were only queued resume at the next start. Closing the desktop
+window launcher stops NeuroCade including running workflows.
 
 Startup validates the host, updates the managed bridge, prepares the application
 artifact and policy-managed tools, verifies bridge protocol/backend compatibility, and
@@ -119,26 +130,33 @@ loopback only.
 
 ### Status icon
 
-When `start -d` runs in a desktop session, NeuroCade shows a status icon in the
-macOS menu bar or the Ubuntu top bar while it runs in the background. Its menu
+When `start` or `start -d` runs in a desktop session, NeuroCade shows a status
+icon in the macOS menu bar or the Ubuntu top bar while it runs. Its menu
 shows whether the application is responding and how many workflows are in
 progress, opens NeuroCade in the browser, and stops NeuroCade (asking first while
 workflows are running). "Hide This Icon" removes only the icon; the next
-`start -d` shows it again. `./scripts/run.sh stop` removes it as well.
+start shows it again. `./scripts/run.sh stop` removes it as well, and a
+foreground `start` removes it when you stop it with Ctrl-C.
 
-The icon uses the client's Electron binary, the same one the desktop launcher
-uses. If it has not been downloaded yet, the icon is skipped; running
+On Linux the icon is a small Python process from the bridge environment
+(`.runtime/bridge-venv/bin/neurocade-tray`). It talks to the desktop panel over
+D-Bus using the StatusNotifierItem protocol and needs neither GTK, an
+AppIndicator library nor Electron. Ubuntu's default desktop shows it through
+its built-in AppIndicator extension; KDE Plasma, XFCE and Cinnamon show it
+natively. GNOME without that extension cannot display it. While workflows are
+running, "Stop NeuroCade…" opens a submenu that asks for confirmation.
+
+On macOS, and on Linux desktops without StatusNotifierItem support, the icon
+uses the client's Electron binary, the same one the desktop launcher uses. If
+it has not been downloaded yet, the icon is skipped; running
 `./scripts/desktop/run.sh` once downloads it, as does
 `npm --prefix client ci && npm --prefix client exec install-electron`.
 
 Set `NEUROCADE_TRAY=false` in `.env`, or pass `--no-tray`, to turn the icon off;
 `NEUROCADE_TRAY=true` reports why it could not be shown. It is never shown over
-SSH, without a display, or for foreground launches such as the desktop window,
-which owns its own window.
-
-Ubuntu's default desktop shows the icon through its built-in AppIndicator
-extension. Desktops without StatusNotifierItem support, such as GNOME without
-that extension, do not display it.
+SSH, without a display, or for the desktop window launcher, whose window
+already shows that NeuroCade is running. The icon's output goes to
+`.runtime/tray.log`.
 
 ## Updates
 

@@ -737,13 +737,47 @@ input[type="range"]::-moz-focus-outer {
   color: var(--nc-tx-faint);
 }
 
-/* Native drawing controls in the layer pane. */
-.nc-viewer-drawing-tools {
-  margin-top: 0;
-  margin-bottom: 12px;
-  border: 1px solid var(--nc-border);
+/* Voxel edit controls: laid out like an expanded layer. The container query
+   lets tool and action buttons drop their text and keep centred icons when the
+   layer pane is narrow. */
+.nc-viewer-drawing-controls {
+  container-type: inline-size;
+}
+
+.nc-viewer-drawing-button-row {
+  display: grid;
+  gap: 4px;
+}
+
+.nc-viewer-drawing-button {
+  min-width: 0;
+  min-height: 26px;
+  overflow: hidden;
+  padding: 4px 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+.nc-viewer-drawing-button-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@container (max-width: 210px) {
+  .nc-viewer-drawing-button-label {
+    display: none;
+  }
+}
+
+.nc-viewer-drawing-error {
+  margin: 6px 7px 0;
+  border: 1px solid var(--nc-danger-border);
   border-radius: 4px;
-  background: var(--nc-bg-panel);
+  background: var(--nc-danger-bg);
+  padding: 4px 8px;
+  font-size: 11px;
+  color: var(--nc-danger);
 }
 
 .nc-viewer-layer-list {
@@ -2734,6 +2768,46 @@ input[type="range"]::-moz-focus-outer {
 
 .chat-input:focus {
   border-color: var(--nc-interactive-border);
+}
+
+/* Unavailable while something runs: the placeholder says what, the field looks inert. */
+.chat-input:disabled {
+  background: var(--nc-bg-panel);
+  border-style: dashed;
+  color: var(--nc-tx-faint);
+  cursor: not-allowed;
+}
+
+.chat-input:disabled::placeholder {
+  color: var(--nc-tx-dim);
+  font-style: italic;
+}
+
+.terminal-command-input {
+  resize: none;
+  line-height: 1.45;
+  font-size: var(--nc-fs-xs);
+}
+
+.terminal-gpu-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  font-size: var(--nc-fs-2xs);
+  font-weight: 400;
+  color: var(--nc-tx-dim);
+  cursor: pointer;
+}
+
+.terminal-image-select {
+  max-width: 55%;
+  min-width: 0;
+  border: 1px solid var(--nc-border);
+  border-radius: 4px;
+  padding: 1px 4px;
+  font-size: var(--nc-fs-2xs);
+  text-overflow: ellipsis;
 }
 
 .custom-scrollbar::-webkit-scrollbar {

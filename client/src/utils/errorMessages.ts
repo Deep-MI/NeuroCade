@@ -54,6 +54,27 @@ export function pacsErrorMessage(code: string): string {
   return pacsMessages[code] ?? 'PACS operation failed. Try again or contact your administrator.';
 }
 
+const MAX_FAILURE_DETAIL = 300;
+// Lines that say nothing about why a run ended: PyTorch's per-batch NNPACK
+// warning and progress bars (tqdm), which tools redraw with carriage returns.
+const NOISE_LINE = /NNPACK|^\s*\d+%\||\d+\/\d+ \[[\d:]+</;
+
+/**
+ * Reduce a run's stored error to the line that explains it. A failed tool
+ * reports its whole error stream, often kilobytes of progress output, which the
+ * terminal above already shows in full.
+ */
+export function condenseFailureDetail(message: string): string {
+  const lines = message
+    .split(/[\r\n]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('...[truncated') && !NOISE_LINE.test(line));
+  const last = lines.at(-1);
+  if (!last) return 'the tool stopped without an error message (see the output above)';
+  const shortened = last.length > MAX_FAILURE_DETAIL ? `${last.slice(0, MAX_FAILURE_DETAIL - 1)}…` : last;
+  return lines.length > 1 || message.includes('\n') ? `${shortened} (full output above)` : shortened;
+}
+
 export function analysisFailureMessage(message?: string | null, code?: string | null): string {
   const guidance: Record<string, string> = {
     pacs_sequence_incompatible: 'Choose a native, noncontrast structural T1 series verified during import. T2, FLAIR, and postcontrast scans can still be imported and viewed.',
@@ -62,5 +83,5 @@ export function analysisFailureMessage(message?: string | null, code?: string | 
     pacs_dimensions_incompatible: 'Choose an input with the dimensions required by this workflow.',
   };
   const detail = code ? guidance[code] : undefined;
-  return `${message ? `Analysis could not complete: ${message}` : 'Analysis job failed. No further details were reported.'}${detail ? `\n${detail}` : ''}`;
+  return `${message ? `Analysis could not complete: ${condenseFailureDetail(message)}` : 'Analysis job failed. No further details were reported.'}${detail ? `\n${detail}` : ''}`;
 }

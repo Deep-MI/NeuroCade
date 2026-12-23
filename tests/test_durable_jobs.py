@@ -148,3 +148,29 @@ def test_run_reconciliation_preserves_recovered_queued_job(tmp_path):
     with session_factory() as db:
         run = db.get(Run, "run-1")
         assert run is not None and run.status == RunStatus.queued
+
+
+def test_a_run_cut_off_by_a_stop_or_restart_is_recorded_as_canceled(tmp_path):
+    session_factory = _session_factory(tmp_path)
+    with session_factory() as db:
+        user = User(id="user-1", email="user@example.com", full_name="User")
+        workspace = Workspace(id="workspace-1", owner_user_id=user.id, name="workspace-1")
+        case = Case(id="case-a-id", workspace_id=workspace.id, owner_user_id=user.id, title="case-a")
+        run = Run(
+            id="run-1",
+            case_id=case.id,
+            workspace_id=workspace.id,
+            created_by_user_id=user.id,
+            status=RunStatus.running,
+            run_type="fastsurfer_full",
+            job_id="running-job",
+        )
+        db.add_all([user, workspace, case, run])
+        db.commit()
+
+    assert reconcile_interrupted_runs(session_factory) == 1
+    with session_factory() as db:
+        run = db.get(Run, "run-1")
+        assert run is not None and run.status == RunStatus.canceled
+        assert run.error_message == "Stopped when NeuroCade was stopped or restarted."
+        assert run.result_json["cancellation"] == "stopped"

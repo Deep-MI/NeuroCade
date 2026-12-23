@@ -204,7 +204,8 @@ export const NeuroCadeCaseViewer = forwardRef<MriViewerRef, NeuroCadeCaseViewerP
     beginDrawingFromSegmentation,
     handleDrawUndo,
     handleSaveDrawing,
-    closeNativeDrawing,
+    requestCloseDrawing,
+    unsavedStrokes,
   } = useNativeDrawingSession({
     canAddLayers,
     caseId,
@@ -433,7 +434,8 @@ export const NeuroCadeCaseViewer = forwardRef<MriViewerRef, NeuroCadeCaseViewerP
           onBeginDrawingFromSegmentation={(source) => { void beginDrawingFromSegmentation(source); }}
           onDrawUndo={handleDrawUndo}
           onSaveDrawing={() => { void handleSaveDrawing(); }}
-          onCloseDrawing={() => closeNativeDrawing(true)}
+          onCloseDrawing={requestCloseDrawing}
+          unsavedStrokes={unsavedStrokes}
         />
       )}
 

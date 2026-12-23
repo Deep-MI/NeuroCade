@@ -64,6 +64,8 @@
   contents directly in `OUTPUT_ROOT`, then pass `OUTPUT_NAME` and `OUTPUT_PARENT`.
   Do not append the subject name to `OUTPUT_ROOT` again or derive these arguments
   from the case name or `RUN_DIR`; the output mount provides a space-free path.
+- Pass `${THREADS}` to a tool's own thread option (for example
+  `--threads "${THREADS}"`); many neuroimaging tools otherwise use one core.
 - After an assistant error, check durable workflow status before resubmitting;
   the workflow may already have been queued or started.
 - Use case or workspace file-tree tools when an exact path is unknown.

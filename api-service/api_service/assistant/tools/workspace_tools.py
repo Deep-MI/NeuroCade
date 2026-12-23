@@ -20,6 +20,7 @@ from api_service.workspace_inspection import (
 )
 from backend_common.auth import AuthContext
 from backend_common.db import Case, Run, Workspace
+from backend_common.run_statuses import TERMINAL_COMMAND_RUN_TYPE
 
 
 class AssistantWorkspaceTools:
@@ -64,7 +65,9 @@ class AssistantWorkspaceTools:
         cases = workspace_case_rows(db, context.user.id, workspace_id) if cases is None else cases
         ranked = db.query(Run.case_id, Run.status, func.row_number().over(
             partition_by=Run.case_id, order_by=(Run.created_at.desc(), Run.id.desc()),
-        ).label("position")).filter(Run.case_id.in_([case.id for case in cases])).subquery()
+        ).label("position")).filter(
+            Run.case_id.in_([case.id for case in cases]), Run.run_type != TERMINAL_COMMAND_RUN_TYPE,
+        ).subquery()
         statuses = dict(db.query(ranked.c.case_id, ranked.c.status).filter(ranked.c.position == 1).all())
         summaries: list[dict[str, Any]] = []
         for case in cases:

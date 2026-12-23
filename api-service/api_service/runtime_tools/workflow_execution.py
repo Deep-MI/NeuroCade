@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import shlex
 import shutil
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from neurocade_runtime_tools.container_request import RuntimeBind, build_contain
 from neurocade_runtime_tools.execution import LinkedRuntimeBind, RuntimeExecutionRequest, execute_runtime_request
 from sqlalchemy.orm import Session
 
+from api_service.jobs.manager import queue_concurrency
 from api_service.runtime import settings
 from api_service.runtime_tools.runtime_images import runtime_image_spec
 from api_service.runtime_tools.workflow_catalog import (
@@ -31,6 +33,7 @@ from api_service.runtime_tools.workflow_outputs import (
     write_output_baseline,
 )
 from backend_common.db import Case, run_with_sqlite_lock_retry
+from backend_common.run_logs import open_contained_log
 
 
 def warm_workflow_gpu_capabilities() -> dict[str, bool]:
@@ -192,6 +195,33 @@ def _readonly_array(name: str, values: tuple[str, ...] | list[str]) -> str:
     return f"readonly -a {name}=({rendered})"
 
 
+def _threads_prologue(queue: str, cpu_limit: float | None = None) -> list[str]:
+    """Define ``THREADS``, the CPU threads one run of this workflow may use.
+
+    Tools such as FastSurfer default to a single thread. ``auto`` divides the
+    cores the tool container sees among the runs its queue executes at once,
+    so parallel runs on a shared server do not compete for the same cores. A
+    container with a CPU limit gets that many threads instead, and a fixed
+    setting never exceeds that limit.
+
+    ``THREADS`` is a plain variable, not readonly, so existing scripts that
+    assign their own ``THREADS`` keep working under ``set -e``.
+    """
+    configured = settings.workflow_threads
+    cap = max(1, math.ceil(cpu_limit)) if cpu_limit is not None else None
+    if configured != "auto":
+        threads = int(configured)
+        return [f"THREADS={threads if cap is None else min(threads, cap)}"]
+    if cap is not None:
+        return [f"THREADS={cap}"]
+    share = queue_concurrency(queue)
+    return [
+        "_neurocade_cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)",
+        f"THREADS=$(( _neurocade_cores / {share} > 0 ? _neurocade_cores / {share} : 1 ))",
+        "unset _neurocade_cores",
+    ]
+
+
 def workflow_script(prepared: PreparedWorkflow) -> str:
     """Build the trusted Bash program with safely quoted readonly context."""
     output_directories = sorted(
@@ -204,6 +234,7 @@ def workflow_script(prepared: PreparedWorkflow) -> str:
         f"readonly RUN_DIR={shlex.quote(prepared.container_run_dir)}",
         f"readonly CASE_ROOT={shlex.quote(prepared.container_root)}",
         f"readonly DEVICE={'cuda' if prepared.gpu_enabled else 'cpu'}",
+        *_threads_prologue(tool.execution.queue, tool.execution.cpus),
         'mkdir -p "${RUN_DIR}"',
     ]
     if prepared.host_output_root is not None:
@@ -258,17 +289,19 @@ def _output_records(
     return records
 
 
-def _read_log(path: Path | None, limit: int) -> str:
-    if path is None or not path.is_file():
+def _read_log(path: Path | None, root: Path, limit: int) -> str:
+    handle = open_contained_log(path, root) if path is not None else None
+    if handle is None:
         return ""
-    size = path.stat().st_size
-    if size <= limit:
-        return path.read_text(encoding="utf-8", errors="replace")
-    marker = f"\n...[truncated log of {size} bytes]...\n"
-    budget = max(0, limit - len(marker))
-    head_size = budget // 2
-    tail_size = budget - head_size
-    with path.open("rb") as handle:
+    with handle:
+        size = handle.seek(0, 2)
+        handle.seek(0)
+        if size <= limit:
+            return handle.read().decode("utf-8", errors="replace")
+        marker = f"\n...[truncated log of {size} bytes]...\n"
+        budget = max(0, limit - len(marker))
+        head_size = budget // 2
+        tail_size = budget - head_size
         head = handle.read(head_size)
         handle.seek(max(0, size - tail_size))
         tail = handle.read(tail_size)
@@ -339,6 +372,9 @@ def execute_prepared_workflow(
         disable_network=True,
         gpu=prepared.gpu_enabled,
         run_id=prepared.run_id,
+        memory_mb=prepared.tool.execution.memory_mb,
+        cpus=prepared.tool.execution.cpus,
+        pids_limit=prepared.tool.execution.pids,
     )
     request = RuntimeExecutionRequest(
         cwd=prepared.host_root,
@@ -361,8 +397,8 @@ def execute_prepared_workflow(
     policy = prepared.tool.return_policy
     try:
         result = execute_runtime_request(request)
-        stdout = result.stdout if stdout_path is None else _read_log(stdout_path, policy.max_stream_chars)
-        stderr = result.stderr if stderr_path is None else _read_log(stderr_path, policy.max_stream_chars)
+        stdout = result.stdout if stdout_path is None else _read_log(stdout_path, prepared.host_root, policy.max_stream_chars)
+        stderr = result.stderr if stderr_path is None else _read_log(stderr_path, prepared.host_root, policy.max_stream_chars)
         # Image preparation happens before the bridge opens container log files.
         # Preserve its diagnostic even when an older bridge only returned it in
         # the protocol response instead of writing it to the requested log path.

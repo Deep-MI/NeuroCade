@@ -463,5 +463,5 @@ def test_run_log_reader_rejects_symlink_escape(tmp_path):
     outside.write_text("unrelated")
     stdout.unlink()
     stdout.symlink_to(outside)
-    with pytest.raises(ValueError, match="authorized root"):
-        read_run_log_page(root, "run")
+    page = read_run_log_page(root, "run")
+    assert page["available"] is False and "unrelated" not in page["text"]

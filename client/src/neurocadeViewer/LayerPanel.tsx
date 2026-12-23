@@ -78,6 +78,7 @@ interface LayerPanelProps {
   onDrawUndo: () => void;
   onSaveDrawing: () => void;
   onCloseDrawing: () => void;
+  unsavedStrokes: number;
 }
 
 export function LayerPanel({
@@ -114,6 +115,7 @@ export function LayerPanel({
   onDrawUndo,
   onSaveDrawing,
   onCloseDrawing,
+  unsavedStrokes,
 }: LayerPanelProps) {
   const renderLayerSection = (type: LayerType, items: Volume[]) => (
     <section key={type} className="nc-viewer-layer-section">
@@ -377,6 +379,7 @@ export function LayerPanel({
       <div className="min-h-0 flex-1 overflow-y-auto p-3">
         {renderLayerSection('intensity', groupedLayers.intensity)}
         {renderLayerSection('segmentation', groupedLayers.segmentation)}
+        {renderLayerSection('surface', groupedLayers.surface)}
         <DrawingToolsPanel
           intensityLayers={groupedLayers.intensity}
           segmentationLayers={groupedLayers.segmentation}
@@ -390,8 +393,8 @@ export function LayerPanel({
           onDrawUndo={onDrawUndo}
           onSaveDrawing={onSaveDrawing}
           onCloseDrawing={onCloseDrawing}
+          unsavedStrokes={unsavedStrokes}
         />
-        {renderLayerSection('surface', groupedLayers.surface)}
       </div>
       <div
         role="separator"

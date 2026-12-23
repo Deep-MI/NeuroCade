@@ -39,6 +39,9 @@ def build_container_request(
     disable_network: bool = True,
     gpu: bool = False,
     run_id: str | None = None,
+    memory_mb: int | None = None,
+    cpus: float | None = None,
+    pids_limit: int | None = None,
 ) -> RuntimeContainerRunRequest:
     """Build a structured container execution request.
 
@@ -76,4 +79,7 @@ def build_container_request(
         network_disabled=disable_network,
         gpu_enabled=gpu,
         run_id=run_id,
+        memory_mb=memory_mb,
+        cpus=cpus,
+        pids_limit=pids_limit,
     )
