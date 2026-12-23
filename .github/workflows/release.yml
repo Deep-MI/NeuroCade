@@ -40,7 +40,7 @@ jobs:
     name: Publish ${{ github.event_name == 'schedule' && 'beta' || inputs.release_kind }} release
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           ref: ${{ github.event_name == 'schedule' && 'main' || inputs.target_ref }}
           fetch-depth: 0
